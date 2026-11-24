@@ -1633,6 +1633,7 @@ export class MusicCommandService {
   ): Promise<PlayedSong | null> {
     const startIndex = Math.floor(Math.random() * fullSongs.length);
 
+
     pm.setAnnounceOnSongChange(true);
     const ok = await pm.playWithSongs(fullSongs, startIndex, 'random', '歌手: ' + cleanArtist, cleanArtist);
     if (!ok) {
