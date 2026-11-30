@@ -27,12 +27,8 @@ function loadSource(path, dependencies = {}) {
 
 const defaults = loadSource('../src/voicecmd/defaults.ts');
 const sleepTimer = loadSource('../src/sleep_timer/index.ts');
-const { IndexingManager } = loadSource('../src/indexing/manager.ts', {
-  './segmenter': loadSource('../src/indexing/segmenter.ts', {
-    '../data/pinyin-map': loadSource('../src/data/pinyin-map.ts'),
-  }),
-  '../data/traditional-to-simplified-map': loadSource('../src/data/traditional-to-simplified-map.ts'),
-});
+const indexing = loadDependency('../src/indexing/manager.ts');
+const { IndexingManager } = indexing;
 const { MusicCommandService: VoiceEngine } = loadSource('../src/music/service.ts', {
   '../conversation/query': loadSource('../src/conversation/query.ts'),
   './guards': loadSource('../src/music/guards.ts'),
@@ -44,7 +40,7 @@ const { MusicCommandService: VoiceEngine } = loadSource('../src/music/service.ts
   '../account/manager': {},
   '../service/service': {},
   '../player/manager': { resolvePlaylistResumeStart: async () => null },
-  '../indexing/manager': {},
+  '../indexing/manager': indexing,
   '../group/coordinator': {},
   '../player/url_builder': {},
   '../voicecmd/ai_analyzer': {},
@@ -77,7 +73,9 @@ function createEngine(commands = defaults.getDefaultVoiceCommands()) {
     waitForReady: async () => true,
     findPlaylistByNameWithRefresh: async name => ({ name, songCount: 3 }),
     findSongByName: async () => null,
-    findSongsByArtist: () => [],
+    findArtistSongIds: () => [],
+    loadSongsByArtist: async () => [],
+    findVoiceSong: async () => null,
   };
   engine.executePlayPlaylist = async name => { actions.push({ type: 'play_playlist', name }); };
   engine.executePlaySong = async name => { actions.push({ type: 'play_song', name }); return null; };

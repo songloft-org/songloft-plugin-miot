@@ -56,10 +56,8 @@ for (const [artist, query] of [
       { id: 3, title: '其他歌曲', artist: '林俊杰' },
     ];
     const manager = await createIndex(songs, new Map([[1, songs], [2, [songs[0]]]]));
-    const matches = manager.findSongsByArtist(query);
-    assert.deepEqual(matches.map(song => song.songId), [1, 2]);
-    assert.ok(matches.every(song => song.artist === artist));
-    assert.deepEqual(manager.findSongsByArtist('刘得华'), []);
+    assert.deepEqual(manager.findArtistSongIds(query), [1, 2]);
+    assert.deepEqual(manager.findArtistSongIds('刘得华'), []);
   });
 }
 
@@ -98,6 +96,49 @@ test('playlist cache fallback matches songs absent from the global index', async
   const song = { id: 1, title: '愛你一萬年', artist: '劉德華' };
   const manager = await createIndex([], new Map([[1, [song]]]));
   assert.equal((await manager.findSongByName('爱你一万年'))?.songId, song.id);
+  assert.equal((await manager.findSongByName('爱你一万年', 70))?.songId, song.id);
+});
+
+test('exact voice lookup only reads playlists containing a matching song', async () => {
+  const standalone = { id: 1, title: '青花瓷', artist: '周杰伦' };
+  const inPlaylist = { id: 2, title: '青花瓷', artist: '周杰伦' };
+  const filler = { id: 3, title: '其他曲目', artist: '其他歌手' };
+  const playlistSongs = new Map([[8, [filler]], [4, [filler, inPlaylist]], [2, [inPlaylist]]]);
+  const manager = await createIndex([standalone, inPlaylist, filler], playlistSongs);
+  const get = manager.playlistSongsCache.get.bind(manager.playlistSongsCache);
+  manager.playlistSongsCache.get = id => {
+    assert.notEqual(id, 8, 'an unrelated playlist must not be read while finding the song');
+    return get(id);
+  };
+  const result = await manager.findSongByName('周杰伦 青花瓷', 70);
+  assert.deepEqual([result.songId, result.playlistId, result.songIndex], [2, 4, 1]);
+});
+
+test('voice lookup updates positions when playlists are reordered, replaced or removed', async () => {
+  const song = { id: 11, title: '後來', artist: '劉若英' };
+  const filler = { id: 12, title: '其他曲目', artist: '其他歌手' };
+  const playlists = new Map([[7, [song]], [2, [song]]]);
+  const manager = await createIndex([song, filler], playlists);
+  assert.equal((await manager.findSongByName('后来', 70))?.playlistId, 7);
+  playlists.delete(7);
+  playlists.set(2, [filler, song]);
+  const reloaded = new Promise(resolve => {
+    songloft.log.info = message => {
+      if (message.includes('歌单歌曲缓存加载完成')) resolve();
+    };
+  });
+  await manager.refresh();
+  await reloaded;
+  const result = await manager.findSongByName('后来', 70);
+  assert.deepEqual([result.playlistId, result.songIndex], [2, 1]);
+});
+
+test('voice playback trusts a stronger current playlist entry over stale global metadata', async () => {
+  const stale = { id: 1, title: '早安', artist: '测试歌手' };
+  const current = { ...stale, title: '青花瓷' };
+  const manager = await createIndex([stale], new Map([[1, [current]], [2, [current]]]));
+  assert.equal((await manager.findSongByName('清花瓷', 70))?.songTitle, '青花瓷');
+  assert.equal(await manager.findSongByName('清花瓷', 100), null);
 });
 
 test('standalone songs match simplified queries without refreshing again', async () => {
@@ -105,7 +146,7 @@ test('standalone songs match simplified queries without refreshing again', async
   const manager = await createIndex([song], new Map());
   globalThis.songloft.songs.list = async () => { assert.fail('matching an indexed song must not refresh'); };
   assert.equal(await manager.findSongByName('爱你一万年'), null);
-  assert.deepEqual(await manager.findStandaloneSongByName('爱你一万年'), song);
+  assert.deepEqual((await manager.findVoiceSong('爱你一万年', 70))?.song, song);
 });
 
 test('imported songs use the same normalization in both index and playlist cache', async () => {
@@ -114,7 +155,7 @@ test('imported songs use the same normalization in both index and playlist cache
   manager.addImportedSong(song, 1);
   assert.equal(manager.searchSong('练习')[0]?.id, song.id);
   assert.equal((await manager.findSongByName('练习'))?.songId, song.id);
-  assert.equal(manager.findSongsByArtist('刘德华')[0]?.songId, song.id);
+  assert.equal(manager.findArtistSongIds('刘德华')[0], song.id);
   assert.deepEqual(await manager.findSongInPlaylist(1, '练习'), { index: 0, found: true, songId: 9 });
 });
 
@@ -128,7 +169,7 @@ test('literal guard still rejects homophones while preserving Latin and emoji qu
   assert.deepEqual(manager.searchSong('林俊杰 稻香'), []);
   assert.equal(manager.searchSong('HELLO 😀')[0]?.id, 2);
   assert.deepEqual(manager.searchSong(''), []);
-  assert.deepEqual(manager.findSongsByArtist('   '), []);
+  assert.deepEqual(manager.findArtistSongIds('   '), []);
 });
 
 test('chained character variants share one search key', async () => {

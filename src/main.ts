@@ -290,10 +290,8 @@ async function onInit(): Promise<void> {
     indexingManager
       .refresh()
       .then(async () => {
-        // 必须等歌单歌曲缓存加载完再恢复：临时歌手歌单靠 findSongsByArtist 重建，
-        // 而 refresh() resolve 时缓存还在后台加载，结果必然为空——旧代码因此永远恢复不了，
-        // 还会把 pendingTempArtist 清空（songloft-org/songloft-plugin-miot#62）。
-        // 不在语音热路径上，等待预算给大。索引本身没建起来（宿主 API 不可用）时不必白等。
+        // 恢复临时歌手队列时也纳入超出轻量歌曲索引上限、只存在于歌单缓存中的歌曲。
+        // 等待在后台进行，不占用语音点播的预算。
         if (indexingManager.isIndexReady()) {
           await indexingManager.waitForPlaylistCache(30_000);
         }

@@ -11,7 +11,7 @@ import { ConfigManager } from '../config/manager';
 import { AccountManager } from '../account/manager';
 import { MinaService } from '../service/service';
 import { PlaylistManagerMap, resolvePlaylistResumeStart } from '../player/manager';
-import { normalizeSongMatchThreshold, songMatchScore, artistTitleQueries } from '../indexing/song_match';
+import { normalizeSongMatchThreshold, songMatchScore, artistTitleQueries, VOICE_SEARCH_BUDGET_MS } from '../indexing/song_match';
 import { IndexingManager } from '../indexing/manager';
 import { GroupCoordinator } from '../group/coordinator';
 import { URLBuilder } from '../player/url_builder';
@@ -23,7 +23,7 @@ import { findFavoritesPlaylist } from '../utils/favorites';
 import { MemoryService } from '../memory';
 import { parseTimeDuration, parseSongsCount, parseSongIndex, detectSleepTimerMode, formatRemaining } from '../sleep_timer';
 import type { PlaylistManager } from '../player/manager';
-import type { SongLocation, ArtistSongLocation } from '../indexing/manager';
+import type { SongLocation } from '../indexing/manager';
 import type { MemoryRecord } from '../memory';
 import type { OnlineSearchResult } from '../voicecmd/online_searcher';
 import type { ConversationMessage, VoiceCommand, PlayMode, AIAnalysisResult, SearchPriority } from '../types';
@@ -53,7 +53,7 @@ interface CommandContext {
 }
 
 /**
- * 独立歌曲候选：不在任何歌单里的歌，由 findStandaloneSongByName 经 songs.getById 拿到完整字段。
+ * 独立歌曲候选：不在任何歌单里的歌，通过宿主取得完整歌曲字段。
  * type 决定电台转码是否生效、duration 决定能否注册自动切歌定时器，两者都不能丢
  * （songloft-org/songloft-plugin-miot#62）。
  */
@@ -709,9 +709,9 @@ export class MusicCommandService {
       if (!(await this.indexingManager.waitForReady(INDEX_READY_WAIT_MS))) {
         return { kind: 'song', found: false, detail: '索引未就绪，无法预览搜索结果' };
       }
-      const locs = this.indexingManager.findSongsByArtist(cleanArtist);
-      if (locs.length > 0) {
-        return { kind: 'song', found: true, detail: `歌手「${cleanArtist}」共 ${locs.length} 首歌曲（随机播放）` };
+      const ids = this.indexingManager.findArtistSongIds(cleanArtist);
+      if (ids.length > 0) {
+        return { kind: 'song', found: true, detail: `歌手「${cleanArtist}」共 ${ids.length} 首歌曲（随机播放）` };
       }
       return { kind: 'song', found: false, detail: `未找到歌手「${cleanArtist}」的本地歌曲，将尝试外部搜索` };
     }
@@ -908,7 +908,7 @@ export class MusicCommandService {
         playedSong = await this.executePlaySong(result.argument, accountId, deviceId);
         break;
       case 'play_artist':
-        playedSong = await this.executePlayArtist(result.argument, accountId, deviceId);
+        playedSong = await this.executePlayArtist(result.argument, accountId, deviceId, context.current);
         break;
       case 'set_play_mode':
         await this.executeSetPlayMode(accountId, deviceId, result.command.param || result.argument);
@@ -980,7 +980,7 @@ export class MusicCommandService {
           songloft.log.warn('[MusicCommandService] [AI] play_artist: no artist name');
           return null;
         }
-        playedSong = await this.executePlayArtist(artist, accountId, deviceId);
+        playedSong = await this.executePlayArtist(artist, accountId, deviceId, context.current);
         break;
       }
       case 'play_playlist': {
@@ -1303,7 +1303,9 @@ export class MusicCommandService {
       .trim();
   }
 
-  private async executePlayArtist(artistName: string, accountId: string, deviceId: string): Promise<PlayedSong | null> {
+  private async executePlayArtist(
+    artistName: string, accountId: string, deviceId: string, current?: () => boolean,
+  ): Promise<PlayedSong | null> {
     this.cancelPendingResume(accountId, deviceId);
     const pm = await this.playlistManagerMap.getOrCreate(accountId, deviceId);
 
@@ -1322,58 +1324,22 @@ export class MusicCommandService {
     }
 
     if (!(await this.indexingManager.waitForReady(INDEX_READY_WAIT_MS))) {
+      if (current?.() === false) return null;
       songloft.log.warn('[MusicCommandService] Index not ready for play_artist');
       return this.playExternalFallback(cleanArtist, pm, accountId, deviceId, `未找到歌手${cleanArtist}的歌曲`);
     }
 
-    // findSongsByArtist 只遍历歌单歌曲缓存，缓存未就绪时必然返回空、被误报成
-    // 「未找到该歌手的歌曲」（songloft-org/songloft-plugin-miot#62 的同源表现）。
-    await this.indexingManager.waitForPlaylistCache();
-
-    const artistLocs = this.indexingManager.findSongsByArtist(cleanArtist);
-    if (artistLocs.length === 0) {
-      songloft.log.warn(`[MusicCommandService] No songs found for artist: ${cleanArtist} (playlistCacheReady=${this.indexingManager.isPlaylistCacheReady()})`);
-      return this.playExternalFallback(cleanArtist, pm, accountId, deviceId, `未找到歌手${cleanArtist}的歌曲`);
-    }
-
-    songloft.log.info(`[MusicCommandService] play_artist: found ${artistLocs.length} songs for "${cleanArtist}"`);
-
-    const byPlaylist = new Map<number, Set<number>>();
-    for (const loc of artistLocs) {
-      let ids = byPlaylist.get(loc.playlistId);
-      if (!ids) {
-        ids = new Set();
-        byPlaylist.set(loc.playlistId, ids);
-      }
-      ids.add(loc.songId);
-    }
-
-    const fullSongs: any[] = [];
-    const seenIds = new Set<number>();
-    for (const [plId, songIds] of byPlaylist) {
-      try {
-        const plSongs = await songloft.playlists.getSongs(plId, { limit: 100000 });
-        if (!plSongs || !Array.isArray(plSongs)) continue;
-        for (const s of plSongs) {
-          if (songIds.has(s.id) && !seenIds.has(s.id)) {
-            seenIds.add(s.id);
-            fullSongs.push(s);
-          }
-        }
-      } catch (e) {
-        songloft.log.warn(`[MusicCommandService] play_artist: failed to load playlist ${plId}: ${String(e)}`);
-      }
-    }
-
+    const fullSongs = await this.indexingManager.loadSongsByArtist(cleanArtist, current);
+    if (current?.() === false) return null;
     if (fullSongs.length === 0) {
       songloft.log.warn(`[MusicCommandService] play_artist: no playable songs found for "${cleanArtist}"`);
-      return this.playExternalFallback(cleanArtist, pm, accountId, deviceId, `加载歌手${cleanArtist}的歌曲失败，外部搜索未找到可播放歌曲`);
+      return this.playExternalFallback(cleanArtist, pm, accountId, deviceId, `未找到歌手${cleanArtist}的歌曲`);
     }
 
     const startIndex = Math.floor(Math.random() * fullSongs.length);
 
     pm.setAnnounceOnSongChange(true);
-    const ok = await pm.playWithSongs(fullSongs as any, startIndex, 'random', '歌手: ' + cleanArtist, cleanArtist);
+    const ok = await pm.playWithSongs(fullSongs, startIndex, 'random', '歌手: ' + cleanArtist, cleanArtist);
     if (!ok) {
       songloft.log.error(`[MusicCommandService] play_artist failed for "${cleanArtist}"`);
       return null;
@@ -1638,38 +1604,32 @@ export class MusicCommandService {
       return null;
     }
 
-    // 从索引中模糊匹配歌曲，获取歌单ID和歌曲索引（使用预加载缓存，纯内存操作）
     songloft.log.info(`[MusicCommandService] Searching local song: "${searchTerm}"`);
     const threshold = normalizeSongMatchThreshold((await this.configManager.getConfig()).song_match_threshold);
+    const deadline = Date.now() + VOICE_SEARCH_BUDGET_MS;
     this.traceSearch?.(`本地搜索：${searchTerm}`);
-    const loc = await this.indexingManager.findSongByName(searchTerm, threshold);
-    if (loc) {
-      this.traceSearch?.(`本地命中：${loc.songTitle} / ${loc.artist}`);
-      return { source: 'local_index', loc };
+    const match = await this.indexingManager.findVoiceSong(searchTerm, threshold, deadline);
+    if (match) {
+      const title = match.source === 'local_index' ? match.loc.songTitle : match.song.title;
+      const artist = match.source === 'local_index' ? match.loc.artist : match.song.artist;
+      this.traceSearch?.(`本地命中：${title} / ${artist}`);
+      return match;
     }
 
-    // 尝试查找独立远程歌曲（不在任何歌单中的外部导入歌曲）
-    const standalone = await this.indexingManager.findStandaloneSongByName(searchTerm, threshold);
-    if (standalone) {
-      return { source: 'remote_song', song: standalone };
-    }
-
-    // 仅原始查询两条路径都未命中后尝试；分别验证歌手与标题，不能只删掉“的”。
+    // 原始标题优先。拆分“的”后分别验证歌手和歌名，所有变体共用同一个时间预算。
     for (const candidate of artistTitleQueries(searchTerm)) {
+      if (Date.now() >= deadline) break;
       this.traceSearch?.(`原始查询未命中，拆分歌手：${candidate.artist}；歌名：${candidate.title}`);
       const query = `${candidate.title} ${candidate.artist}`;
-      const match = await this.indexingManager.findSongByName(query, threshold);
-      if (match && songMatchScore(candidate.title, match.songTitle, '') >= threshold &&
-          songMatchScore(candidate.artist, '', match.artist) >= threshold) {
-        this.traceSearch?.(`本地命中：${match.songTitle} / ${match.artist}`);
-        return { source: 'local_index', loc: match, searchTerm: query, matchScore: songMatchScore(query, match.songTitle, match.artist) };
-      }
-      const remote = await this.indexingManager.findStandaloneSongByName(query, threshold);
-      if (remote && songMatchScore(candidate.title, remote.title, '') >= threshold &&
-          songMatchScore(candidate.artist, '', remote.artist) >= threshold) {
-        this.traceSearch?.(`独立歌曲命中：${remote.title} / ${remote.artist}`);
-        return { source: 'remote_song', song: remote, matchScore: songMatchScore(query, remote.title, remote.artist) };
-      }
+      const result = await this.indexingManager.findVoiceSong(query, threshold, deadline);
+      if (!result) continue;
+
+      const title = result.source === 'local_index' ? result.loc.songTitle : result.song.title;
+      const artist = result.source === 'local_index' ? result.loc.artist : result.song.artist;
+      if (songMatchScore(candidate.title, title, '') < threshold ||
+          songMatchScore(candidate.artist, '', artist) < threshold) continue;
+      this.traceSearch?.(`本地命中：${title} / ${artist}`);
+      return { ...result, searchTerm: query, matchScore: songMatchScore(query, title, artist) };
     }
     this.traceSearch?.('本地曲库未命中');
     return null;

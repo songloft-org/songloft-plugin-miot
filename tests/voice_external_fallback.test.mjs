@@ -9,7 +9,6 @@ const load = loader({
   '../account/manager': {},
   '../service/service': {},
   '../player/manager': { resolvePlaylistResumeStart: async () => null },
-  '../indexing/manager': {},
   '../group/coordinator': {},
   '../player/url_builder': {
     playbackOptionsOf: config => ({ forceMP3: config.force_mp3 }),
@@ -97,9 +96,10 @@ function fixture(t, options = {}) {
     refresh: async () => ({ success: options.ready ?? true }),
     waitForPlaylistCache: async () => true,
     isPlaylistCacheReady: () => true,
-    findSongsByArtist: () => options.artistLocs || [],
+    findArtistSongIds: () => options.artistIds || [],
+    loadSongsByArtist: async () => options.localSongs || [],
     findSongByName: async () => null,
-    findStandaloneSongByName: async () => null,
+    findVoiceSong: async () => null,
     findPlaylistByNameWithRefresh: async () => options.playlist || null,
     searchPlaylist: () => options.defaults || [],
     getStatus: () => ({ ready: true, playlist_count: 0, is_refreshing: false }),
@@ -179,17 +179,59 @@ test('artist suffix is removed before external search', async t => {
 });
 
 test('artist cache hit with no loadable songs falls back externally', async t => {
-  const f = fixture(t, { artistLocs: [{ playlistId: 7, songId: 9 }] });
+  const f = fixture(t, { artistIds: [9] });
   await execute(f.engine, 'play_artist', '刘德华');
   assert.equal(f.queuePlays.length, 1);
 });
 
 test('local artist songs keep random playback without external requests', async t => {
   const localSongs = [{ id: 9, title: '本地歌曲', artist: '刘德华' }];
-  const f = fixture(t, { artistLocs: [{ playlistId: 7, songId: 9 }], localSongs });
+  const f = fixture(t, { artistIds: [9], localSongs });
   await execute(f.engine, 'play_artist', '刘德华');
   assert.deepEqual(f.requests, []);
   assert.deepEqual(f.localPlays, [[localSongs, 0, 'random', '歌手: 刘德华', '刘德华']]);
+});
+
+test('artist voice playback loads only matching IDs while playlist cache is still loading', async t => {
+  const tracks = [
+    { id: 9, title: '合唱', artist: '周杰倫 / 王力宏', url: '/songs/9' },
+    { id: 10, title: '独立曲目', artist: 'Jay周杰伦', url: '/songs/10' },
+    { id: 11, title: '其他歌曲', artist: '刘德华', url: '/songs/11' },
+  ];
+  const f = fixture(t, { localSongs: tracks });
+  const reads = [];
+  let playlistReads = 0;
+  let release;
+  const playlist = new Promise(resolve => { release = resolve; });
+  songloft.songs = {
+    list: async () => tracks,
+    getById: async id => {
+      reads.push(id);
+      return tracks.find(track => track.id === id);
+    },
+  };
+  songloft.playlists = {
+    list: async () => [{ id: 7, name: '目录歌单' }],
+    getSongs: async () => {
+      playlistReads++;
+      return playlist;
+    },
+  };
+  const { IndexingManager } = load('../src/indexing/manager.ts');
+  f.engine.indexingManager = new IndexingManager();
+  await f.engine.indexingManager.refresh();
+
+  try {
+    await execute(f.engine, 'play_artist', '周杰伦', 'rule');
+    assert.deepEqual(reads, [9, 10]);
+    assert.equal(playlistReads, 1);
+    assert.deepEqual(f.localPlays[0][0], tracks.slice(0, 2));
+    assert.equal(f.localPlays[0][2], 'random');
+    assert.deepEqual(f.requests, []);
+  } finally {
+    release([tracks[0]]);
+    await f.engine.indexingManager.waitForPlaylistCache();
+  }
 });
 
 test('local playlist hit keeps playlist playback without external requests', async t => {

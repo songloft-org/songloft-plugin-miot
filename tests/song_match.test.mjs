@@ -3,7 +3,7 @@ import test from 'node:test';
 import { loader, deferred, flush } from './chat_loader.mjs';
 import { storageOf } from './chat_fixture.mjs';
 const load = loader();
-const { songMatchScore, normalizeSongMatchThreshold } = load('../src/indexing/song_match.ts');
+const { songMatchScore, normalizeSongMatchThreshold, prepareVoiceField, prepareVoiceQuery } = load('../src/indexing/song_match.ts');
 const { IndexingManager } = load('../src/indexing/manager.ts');
 const { MusicCommandService } = load('../src/music/service.ts');
 const { ConfigManager } = load('../src/config/manager.ts');
@@ -29,6 +29,25 @@ test('voice homophones and digits outrank a partial external title without AI', 
   assert.equal(normalizeSongMatchThreshold(101), 100);
 });
 
+test('score bounds keep every accepted voice score, including an exact threshold tie', () => {
+  const titles = ['CCTV九纪录', '明天，你好', '清花瓷', '青花瓷 Live', '漂亮男孩', 'Love Story', '春江花月夜', '下雨天'];
+  const artists = ['', '周杰伦', '刘若英', 'Taylor Swift'];
+  for (const query of [...titles, 'CCTV9记录', '明天你好 明天你好', '周杰伦 青花瓷', 'Taylor Swift Love Story', '春江月夜']) {
+    const matcher = prepareVoiceQuery(query);
+    for (const title of titles) {
+      for (const artist of artists) {
+        const titleField = prepareVoiceField(title), artistField = prepareVoiceField(artist);
+        const score = matcher.score(titleField, artistField);
+        for (const threshold of [0, 30, 70, 90, 100, score]) {
+          const actual = matcher.score(titleField, artistField, threshold);
+          if (score >= threshold) assert.equal(actual, score, JSON.stringify({ query, title, artist, threshold }));
+          else assert.ok(actual < threshold);
+        }
+      }
+    }
+  }
+});
+
 for (const inPlaylist of [true, false]) {
   test(`voice threshold reaches ${inPlaylist ? 'playlist' : 'standalone'} lookup without changing strict search`, async t => {
     const song = { id: 1933, title: 'CCTV九纪录', artist: '', type: 'radio', url: '/radio' };
@@ -46,7 +65,7 @@ for (const inPlaylist of [true, false]) {
     assert.equal(index.searchSong('cctv九记录', 70)[0]?.id, 1933);
     assert.deepEqual(index.searchSong('cctv九记录', 100), []);
     if (inPlaylist) assert.equal((await index.findSongByName('cctv九记录', 70))?.songId, 1933);
-    else assert.equal((await index.findStandaloneSongByName('cctv九记录', 70))?.id, 1933);
+    else assert.equal((await index.findVoiceSong('cctv九记录', 70))?.song.id, 1933);
   });
 }
 
@@ -59,10 +78,32 @@ function engine(t, threshold = 70) {
   return service;
 }
 
+test('a true local miss consults the live library without refreshing songs or playlists', async t => {
+  const service = engine(t);
+  const current = { id: 13, title: '青花瓷', artist: '周杰伦', url: '/songs/13' };
+  const lowScore = { id: 14, title: '青花', artist: '其他歌手', album: '青花瓷', url: '/songs/14' };
+  let listCalls = 0;
+  const searched = [];
+  songloft.songs = {
+    list: async () => { listCalls++; return []; },
+    search: async query => {
+      searched.push(query);
+      return query === current.title ? [lowScore, current] : [lowScore];
+    },
+  };
+  songloft.playlists = { list: async () => [] };
+  service.indexingManager = new IndexingManager();
+  await service.indexingManager.refresh();
+  assert.equal((await service.findLocalSongCandidate('青花瓷'))?.song.id, current.id);
+  assert.equal(await service.findLocalSongCandidate('完全无关的曲目'), null);
+  assert.equal(listCalls, 1);
+  assert.deepEqual(searched, ['青花瓷', '完全无关的曲目', '曲目 完全无关']);
+});
+
 for (const priority of ['LocalFirst', 'ExternalFirst', 'Parallel']) {
   test(`${priority} rejects unrelated topone before importing or playing`, async t => {
     const service = engine(t);
-    service.indexingManager = { waitForReady: async () => true, findSongByName: async () => null, findStandaloneSongByName: async () => null };
+    service.indexingManager = { waitForReady: async () => true, findVoiceSong: async () => null };
     service.onlineSearcher = { isExternalSearchConfigured: async () => true, search: async () => ({ title: '记录', artist: '轻松频率' }) };
     service.playSongCandidate = () => assert.fail('rejected result must have no playback/import side effects');
     assert.equal(await service[`executePlaySong${priority}`]('cctv九记录', 'cctv九记录', { title: 'cctv九记录' }, {}, 'a', 'd'), null);
@@ -120,9 +161,9 @@ for (const priority of ['LocalFirst', 'ExternalFirst', 'Parallel']) {
     const service = engine(t), played = [];
     service.indexingManager = {
       waitForReady: async () => true,
-      findSongByName: async (query, threshold) => {
+      findVoiceSong: async (query, threshold) => {
         assert.equal(query, 'cctv9记录'); assert.equal(threshold, 70);
-        return { songId: 1933, songTitle: 'CCTV九纪录', artist: '' };
+        return { source: 'local_index', loc: { songId: 1933, songTitle: 'CCTV九纪录', artist: '' } };
       },
     };
     service.onlineSearcher = { isExternalSearchConfigured: async () => true, search: async () => ({ title: '记录', artist: '轻松频率' }) };
@@ -168,6 +209,7 @@ for (const standalone of [false, true]) {
     globalThis.songloft.songs = {
       list: async () => [song],
       getById: async () => song,
+      search: async () => [],
     };
     globalThis.songloft.playlists = {
       list: async () =>
@@ -189,9 +231,9 @@ test('literal title with 的 is searched first and never rewritten on a hit', as
     queries = [];
   service.indexingManager = {
     waitForReady: async () => true,
-    findSongByName: async (query) => {
+    findVoiceSong: async (query) => {
       queries.push(query);
-      return { songTitle: '我的歌声里', artist: '曲婉婷' };
+      return { source: 'local_index', loc: { songTitle: '我的歌声里', artist: '曲婉婷' } };
     },
   };
   assert.ok(await service.findLocalSongCandidate('我的歌声里'));
@@ -204,8 +246,7 @@ test('parallel ranking preserves the validated artist-title score', async (t) =>
   const exact = { songTitle: '菊花台', artist: '周杰伦' };
   service.indexingManager = {
     waitForReady: async () => true,
-    findSongByName: async (query) => (query === '菊花台 周杰伦' ? exact : null),
-    findStandaloneSongByName: async () => null,
+    findVoiceSong: async (query) => (query === '菊花台 周杰伦' ? { source: 'local_index', loc: exact } : null),
   };
   service.findExternalSongCandidate = async () => ({
     source: 'external_search',
@@ -232,11 +273,10 @@ test('a split query survives playback retry rather than reverting to the raw con
   const service = engine(t);
   service.indexingManager = {
     waitForReady: async () => true,
-    findSongByName: async (query) =>
+    findVoiceSong: async (query) =>
       query === '菊花台 周杰伦'
-        ? { songTitle: '菊花台', artist: '周杰伦' }
+        ? { source: 'local_index', loc: { songTitle: '菊花台', artist: '周杰伦' } }
         : null,
-    findStandaloneSongByName: async () => null,
   };
   const candidate = await service.findLocalSongCandidate('周杰伦的菊花台');
   service.playIndexedSong = async (_loc, _pm, query) => {

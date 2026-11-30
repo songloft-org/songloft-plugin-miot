@@ -4470,41 +4470,12 @@ export class PlaylistManagerMap {
           }
           continue;
         }
-        const artistLocs = indexingManager.findSongsByArtist(artist);
-        if (artistLocs.length === 0) {
-          songloft.log.info(`[PlaylistManagerMap] restoreTempPlaylists: no songs for "${artist}", skipping`);
-          (manager as any).pendingTempArtist = '';
-          continue;
-        }
-
-        const byPlaylist = new Map<number, Set<number>>();
-        for (const loc of artistLocs) {
-          let ids = byPlaylist.get(loc.playlistId);
-          if (!ids) { ids = new Set(); byPlaylist.set(loc.playlistId, ids); }
-          ids.add(loc.songId);
-        }
-
-        const fullSongs: any[] = [];
-        const seenIds = new Set<number>();
-        for (const [plId, songIds] of byPlaylist) {
-          try {
-            const plSongs = await songloft.playlists.getSongs(plId, { limit: 100000 });
-            if (!plSongs || !Array.isArray(plSongs)) continue;
-            for (const s of plSongs) {
-              if (songIds.has(s.id) && !seenIds.has(s.id)) {
-                seenIds.add(s.id);
-                fullSongs.push(s);
-              }
-            }
-          } catch (e) {
-            songloft.log.warn(`[PlaylistManagerMap] restoreTempPlaylists: failed to load playlist ${plId}: ${String(e)}`);
-          }
-        }
-
+        const fullSongs = await indexingManager.loadSongsByArtist(artist, isCurrent);
+        if (!isCurrent()) continue;
         if (fullSongs.length > 0) {
           const playMode = await this.getDevicePlayMode(manager);
           if (!isCurrent()) continue;
-          manager.initWithTempArtist(fullSongs as any, artist, playMode, (manager as any).pendingTempSongId);
+          manager.initWithTempArtist(fullSongs, artist, playMode, (manager as any).pendingTempSongId);
           songloft.log.info(`[PlaylistManagerMap] Restored temp artist "${artist}" with ${fullSongs.length} songs for ${key}`);
         } else {
           (manager as any).pendingTempArtist = '';

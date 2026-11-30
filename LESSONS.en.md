@@ -10,6 +10,13 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Separate song scoring from playlist lookup in voice playback
+
+- Scope is [MIoT #153](https://github.com/songloft-org/songloft-plugin-miot/issues/153), with plugin baseline `d386830` and QuickJS host baseline `f48ac3d`.
+- The old query scored the library and then repeated the scoring over playlist memberships. With 32,764 songs and 3,217 playlists on Linux amd64 QuickJS, warm exact, homophone, and missing queries took 12.16, 12.07, and 15.23 seconds. The fix brought these down to under 1 ms, 0.77 seconds, and 0.86 seconds respectively. The timings cover matching and playlist lookup with a stubbed host search.
+- Index normalized titles and artist credits for exact matches, and store playlist positions by song ID. Prune fuzzy candidates by the best score they can reach and use historical scoring to check threshold boundaries. Query the live host library after an index miss. Load artist queues by matching IDs and cover songs outside playlists.
+- Three new behavioral checks failed as expected on the baseline. The fixed suite passed all 1,582 tests. Speaker hardware and the reporter's library still need verification. Seen 1× (2026-11-30).
+
 ### Verify stop commands reach the speakers when a sequential queue ends
 
 - On baseline `8c71113`, sequential completion sent a stop command only after device progress confirmed a replay. With no device progress, the metadata timer could finish the queue while the speaker kept fetching the stream. Status polling could also mark the completed queue as playing again. [songloft-org/songloft-plugin-miot#151](https://github.com/songloft-org/songloft-plugin-miot/issues/151)
