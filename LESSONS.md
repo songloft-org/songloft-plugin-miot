@@ -10,6 +10,13 @@
 
 ## 条目
 
+### 顺序队列结束时要验证音箱实际收到停止指令
+
+- 基线 `8c71113` 在顺序队列播完时，只有设备进度回拨证明重播才发送停止。设备不报进度时，元数据定时器仍会结束队列，但音箱可以继续取流。状态轮询也可能把已结束的队列重新标记为播放中。 [songloft-org/songloft-plugin-miot#151](https://github.com/songloft-org/songloft-plugin-miot/issues/151)
+- 顺序队尾沿用现有的结束判定，随后对每台播放目标发送停止并清除重载续播锚点。用播放版本拦截重复状态回报，并让新操作作废仍在排队的停止指令。
+- Linux x86_64、Node 22.17.1。四项回归在隔离基线失败，在修复工作树通过。分组夹具用 Music API 和直链各验证两首歌的实际下发 URL，确认每台设备仅在队尾收到暂停和停止，并覆盖状态轮询及用户重新点播。真机复测为 Not run。
+- Seen 1× (2026-11-30)。
+
 ### 按播放接口和升级时间核对音箱复发日志
 
 - [songloft-org/songloft-plugin-miot#150](https://github.com/songloft-org/songloft-plugin-miot/issues/150) 的 X08E 通过 `player_play_music` 收到指令。两首歌各在约 1.2 秒内被完整取流 10 次，HTTP 均为 200。设备回读 `status=2` 后触发起播失败熔断。`v2026.11.26.0` 安装于这些失败之后，附件截止时还没有新版的播放请求。

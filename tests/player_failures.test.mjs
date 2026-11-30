@@ -2557,7 +2557,7 @@ for (const mode of ['order', 'singlePlay', 'single', 'loop']) {
   });
 }
 
-test('issue 130: a new playback invalidates a queued stop after natural completion', async () => {
+test('issue 151: a new playback invalidates a queued stop after natural completion', async () => {
   await withClock(async () => {
     const releaseStop = deferred();
     const commands = [];
@@ -2572,13 +2572,108 @@ test('issue 130: a new playback invalidates a queued stop after natural completi
         },
       },
     });
-    const completed = manager.onSongFinished(true);
+    const completed = manager.onSongFinished();
     assert.deepEqual(commands, ['waiting']);
     assert.equal(await manager.playCurrent(), true);
     releaseStop.resolve();
     await completed;
     assert.deepEqual(commands, ['waiting']);
     assert.equal(pushes.length, 1);
+    assert.equal(manager.state, 'playing');
+    manager.cleanup();
+  });
+});
+
+for (const api of ['music', 'url']) {
+  test(`issue 151: order stops every target after the last song with no device progress (${api})`, async () => {
+    await withClock(async h => {
+      const client = new MinaHTTPClient({ user_id: 'test', device_id: 'test', services: {} });
+      const service = new MinaService({ getMinaClient: () => client }, {
+        getConfig: async () => ({ music_api_model_disabled: api === 'url' ? ['LX05'] : [] }),
+      });
+      service.getDeviceIdentity = async () => ({ hardware: 'LX05' });
+      const targets = ['speaker', 'peer'].map(device_id => ({ account_id: 'account', device_id }));
+      const played = [];
+      const operations = [];
+      client.doUbusRequest = async (device, method, _path, message) => {
+        if (method === 'player_get_play_status') {
+          return { code: 0, data: { info: JSON.stringify({ status: 1 }) } };
+        }
+        if (method === 'player_play_music' || method === 'player_play_url') {
+          assert.equal(method, api === 'music' ? 'player_play_music' : 'player_play_url');
+          const url = method === 'player_play_music' ? JSON.parse(message.music).payload.audio_items[0].stream.url : message.url;
+          played.push({ device, path: new URL(url).pathname });
+        } else if (method === 'player_play_operation') {
+          operations.push({ device, action: message.action });
+        }
+        return { code: 0, data: { code: 0 } };
+      };
+      const { manager, tts } = player({
+        mode: 'order',
+        initialSongs: songs.slice(0, 2).map(song => ({ ...song, duration: 30 })),
+        service: {
+          playURL: (...args) => service.playURL(...args),
+          getPlayState: (...args) => service.getPlayState(...args),
+          stopPlay: (...args) => service.stopPlay(...args),
+        },
+      });
+      manager.setTargets(targets);
+      let anchor;
+      manager.configManager.updateDevice = async (_account, _device, patch) => { anchor = patch; };
+      assert.equal(await manager.playCurrent(), true);
+      await h.advance(30000);
+      for (const { device_id } of targets) {
+        assert.deepEqual(played.filter(entry => entry.device === device_id).map(entry => entry.path),
+          ['/api/v1/songs/16/play', '/api/v1/songs/17/play']);
+      }
+      assert.equal(manager.state, 'playing');
+      operations.length = 0; // The direct URL playback path can use pause/stop before dispatch.
+      await h.advance(29999);
+      assert.deepEqual(operations, []);
+      await h.advance(1);
+      for (const { device_id } of targets) {
+        assert.deepEqual(operations.filter(entry => entry.device === device_id).map(entry => entry.action), ['pause', 'stop']);
+      }
+      await h.advance(60000);
+      assert.equal(played.length, 4);
+      assert.equal(manager.getCurrentSong().id, 17);
+      assert.equal(manager.state, 'stopped');
+      assert.equal(anchor.resume_state, '');
+      assert.equal(manager.unplayableSongs.size, 0);
+      assert.deepEqual(tts, []);
+      assert.equal(h.timers.size, 0);
+      manager.cleanup();
+    });
+  });
+}
+
+test('issue 151: device status cannot resume a completed order queue', async () => {
+  await withClock(async () => {
+    const releaseStop = deferred();
+    const { manager } = player({
+      mode: 'order', initialSongs: [songs[0]],
+      service: {
+        stopPlay: async () => { await releaseStop.promise; return true; },
+        getPlayerStatus: async () => ({
+          data: { info: JSON.stringify({ status: 1, play_song_detail: { position: 5000, duration: 300000 } }) },
+          sampledAt: Date.now(),
+        }),
+      },
+    });
+    const pollStatus = async () => {
+      updateDeviceStatusCache('account', 'speaker', { timestamp: 0 });
+      await resolvePlayerStatus({ getOrCreate: async () => manager }, manager.minaService, 'account', 'speaker');
+      await flush();
+    };
+    const completed = manager.onSongFinished();
+    await pollStatus();
+    assert.equal(manager.state, 'stopped', 'polling must not cancel a queued stop');
+    releaseStop.resolve();
+    await completed;
+    await pollStatus();
+    assert.equal(manager.state, 'stopped', 'late playback reports must not restart the completed queue');
+    assert.equal(manager.checkTimer, null);
+    assert.equal(await manager.playCurrent(), true);
     assert.equal(manager.state, 'playing');
     manager.cleanup();
   });

@@ -381,6 +381,7 @@ export class PlaylistManager {
   private checkTimerDeadlineMs: number = 0; // 尾部校准只提前结束校验，不推迟已有兜底
   private checkTimerFallbackDeadlineMs: number = 0; // 提前校验拿不到结束证据时，仍等原有截止时间
   private checkTimerGeneration: number = 0; // 每次清理定时器递增，使在途查询在同曲重播/续播后失效
+  private completedOrderGeneration: number | null = null;
   private stopPollTimer: any = null;    // 定时器ID（后台探测外部停止，见 EXTERNAL_STOP_* 常量）
   private stopPollScheduleVersion: number = 0;
   private stopPollFastConfirmationUsed: boolean = false;
@@ -3536,7 +3537,8 @@ export class PlaylistManager {
    * 由 checkExternalResume（无 Web 前端）和 syncManagerFromDeviceState（有 Web 前端）共同调用。
    */
   handleExternalResume(devicePositionSec: number, confirmedStream = false): void {
-    if (this.externalPlayback) return;
+    // 顺序队列已结束，设备仍报 playing 可能是固件重播或停止前的采样。
+    if (this.externalPlayback || this.completedOrderGeneration === this.checkTimerGeneration) return;
     if (this.state !== 'stopped' || this.songs.length === 0) return;
     const song = this.getCurrentSong();
     if (!song || this.isSongUnplayable(song.id)) return;
@@ -3676,11 +3678,11 @@ export class PlaylistManager {
     return this.trackPlayback(() => this.advanceToNextInternal(deviceReplaying, afterLandingFailure));
   }
 
-  /** 队列已经结束，只有设备确实重拉本曲时才主动停止固件播放。 */
-  private async completeQueue(deviceReplaying: boolean): Promise<void> {
+  /** 收尾可向设备下发停止。新播放会作废尚未下发的停止和旧状态写入。 */
+  private async completeQueue(stopDevice: boolean): Promise<void> {
     const generation = this.checkTimerGeneration;
     const isCurrent = () => !this.externalPlayback && generation === this.checkTimerGeneration;
-    if (deviceReplaying) {
+    if (stopDevice) {
       await this.forEachTarget('stop', target => this.minaService.stopPlay(target.account_id, target.device_id, isCurrent));
     }
     if (isCurrent()) await this.persistState();
@@ -3726,9 +3728,15 @@ export class PlaylistManager {
         return;
       }
       songloft.log.info('[PlaylistManager] No next song, playback complete');
+      const orderCompleted = this.playMode === 'order' && finishedSong !== undefined;
+      if (orderCompleted) {
+        // 音箱可能在结束采样之后再次拉流，顺序队尾直接停止所有播放目标。
+        this.stopCheckTimer();
+        this.completedOrderGeneration = this.checkTimerGeneration;
+      }
       this.state = 'stopped';
       this.playStartTimeMs = 0;
-      await this.completeQueue(deviceReplaying);
+      await this.completeQueue(orderCompleted || deviceReplaying);
       return;
     }
 

@@ -10,6 +10,13 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Verify stop commands reach the speakers when a sequential queue ends
+
+- On baseline `8c71113`, sequential completion sent a stop command only after device progress confirmed a replay. With no device progress, the metadata timer could finish the queue while the speaker kept fetching the stream. Status polling could also mark the completed queue as playing again. [songloft-org/songloft-plugin-miot#151](https://github.com/songloft-org/songloft-plugin-miot/issues/151)
+- Keep the existing completion checks, then stop each playback target and clear the reload resume anchor. Use the playback revision to reject repeated status reports and let a new user action invalidate queued stop commands.
+- Linux x86_64, Node 22.17.1. Four regression cases failed on the isolated baseline and passed on the fixed working tree. The group fixture checked the outgoing URLs for two tracks with both the Music API and direct URL, verified that each target received pause and stop at the end of the queue, and covered status polling and starting playback again. Physical speaker verification was Not run.
+- Seen 1× (2026-11-30).
+
 ### Correlate speaker recurrence logs with the playback API and upgrade time
 
 - In [songloft-org/songloft-plugin-miot#150](https://github.com/songloft-org/songloft-plugin-miot/issues/150), the X08E received `player_play_music` commands. The speaker fetched each of two songs in full ten times within about 1.2 seconds, with HTTP 200 each time. The device reported `status=2`, and the plugin stopped playback after consecutive startup failures. The user installed `v2026.11.26.0` after those failures, and the attachment ends before any playback request on the new version.
