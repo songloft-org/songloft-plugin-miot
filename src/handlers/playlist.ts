@@ -66,6 +66,7 @@ interface DeviceStatusCache {
   position: number; // 秒
   duration: number; // 秒
   timestamp: number;
+  observedAt?: number;
   volumeLockedUntil: number; // 用户显式设置音量后锁定期截止时间戳
   // position 是否真的来自设备的 play_song_detail（而非本地推算/动作后的乐观写入）。
   // 只有设备实测位置才允许回写本地进度，见 syncManagerFromDeviceState。
@@ -95,6 +96,7 @@ export function updateDeviceStatusCache(
     position: data.position ?? existing?.position ?? 0,
     duration: data.duration ?? existing?.duration ?? 0,
     timestamp: data.timestamp ?? Date.now(),
+    observedAt: existing?.observedAt,
     volumeLockedUntil: data.lockVolume
       ? Date.now() + 10000
       : (existing?.volumeLockedUntil ?? 0),
@@ -395,6 +397,7 @@ async function refreshPlayerStatus(
     position: devicePosition >= 0 ? devicePosition : realPosition,
     duration: realDuration,
     timestamp: sampledAt,
+    observedAt: sampledAt,
     volumeLockedUntil: cached?.volumeLockedUntil ?? 0,
     positionFromDevice: devicePosition >= 0,
     streamDuration: deviceStreamDuration,

@@ -767,13 +767,13 @@ export class PlaylistManager {
    * 逐台核验暂停是否真的生效：部分型号会受理 pause 却继续出声，此时底层已升级为 stop。
    * 只要有一台被硬停，就记下 hardStopped——设备端媒体上下文已丢失，续播必须重推 URL。
    */
-  async pause(isCurrent?: () => boolean): Promise<void> {
-    if (isCurrent?.() === false) return;
+  async pause(isCurrent?: () => boolean, requireAccepted = false): Promise<boolean> {
+    if (isCurrent?.() === false) return false;
     this.invalidateInteraction();
-    return this.trackPlayback(() => this.pauseInternal(isCurrent));
+    return this.trackPlayback(() => this.pauseInternal(isCurrent, requireAccepted));
   }
 
-  private async pauseInternal(isCurrent?: () => boolean): Promise<void> {
+  private async pauseInternal(isCurrent: (() => boolean) | undefined, requireAccepted: boolean): Promise<boolean> {
     // 先抓位置：getPosition() 在 state !== 'playing' 时恒返回 0，改状态之后就取不到了。
     // 硬停续播靠它跳回原处（songloft-org/songloft-plugin-miot#60）。
     // 判 playing 是为了让重复暂停不把已记下的位置擦成 0。
@@ -782,8 +782,12 @@ export class PlaylistManager {
     }
 
     this.stopCheckTimer();
-    this.clearVoiceSuspend();
-    this.state = 'paused';
+    const generation = this.checkTimerGeneration;
+    const applyPause = () => {
+      this.clearVoiceSuspend();
+      this.state = 'paused';
+    };
+    if (!requireAccepted) applyPause();
     // 不重置 playStartTimeMs，保持当前播放进度
 
     // 暂停所有目标设备（分组时为组内全部音箱）
@@ -795,6 +799,15 @@ export class PlaylistManager {
         return 'failed' as const;
       }
     }));
+    const accepted = results.some(result => result === 'paused' || result === 'stopped');
+    if (requireAccepted) {
+      if (this.checkTimerGeneration !== generation || isCurrent?.() === false) return false;
+      if (!accepted) {
+        if (!this.isVoiceSuspended()) this.resetAutoNextTimer(undefined, false);
+        return false;
+      }
+      applyPause();
+    }
     this.hardStopped = this.hardStopped || results.includes('stopped');
 
     songloft.log.info(`[PlaylistManager] Playback paused results=${results.join(',')} hardStopped=${this.hardStopped} position=${this.pausedPositionSec.toFixed(1)}s`);
@@ -802,6 +815,7 @@ export class PlaylistManager {
     // 落盘暂停位置：不写的话重载续播会拿着「暂停前那个 playing 锚点」外推，
     // 把暂停这段时长也算成已播时长（#96）
     await this.persistState();
+    return accepted;
   }
 
   /**
@@ -812,13 +826,13 @@ export class PlaylistManager {
    *   正确时是多余动作，判断错误时会把正在播放的音频真停掉（#449）。本地状态、续播锚点、
    *   外部恢复探测等收尾动作与主动停止完全一致。
    */
-  async stop(pushToDevice = true, isCurrent?: () => boolean): Promise<void> {
-    if (isCurrent?.() === false) return;
+  async stop(pushToDevice = true, isCurrent?: () => boolean, requireAccepted = false): Promise<boolean> {
+    if (isCurrent?.() === false) return false;
     this.invalidateInteraction();
-    return this.trackPlayback(() => this.stopInternal(pushToDevice, isCurrent));
+    return this.trackPlayback(() => this.stopInternal(pushToDevice, isCurrent, requireAccepted));
   }
 
-  private async stopInternal(pushToDevice: boolean, isCurrent?: () => boolean): Promise<void> {
+  private async stopInternal(pushToDevice: boolean, isCurrent: (() => boolean) | undefined, requireAccepted: boolean): Promise<boolean> {
     const stoppedPositionSec = this.state === 'playing'
       ? Math.max(0, this.getPosition())
       : this.state === 'paused'
@@ -826,26 +840,38 @@ export class PlaylistManager {
         : undefined;
     this.stopCheckTimer();
     const generation = this.checkTimerGeneration;
-    const stopIsCurrent = () => generation === this.checkTimerGeneration && this.state === 'stopped' && isCurrent?.() !== false;
-    this.clearVoiceSuspend();
-    this.confirmedTailStream = null;
-    this.state = 'stopped';
-    this.playStartTimeMs = 0;
-    this.pausedPositionSec = 0;
-    this.streamSeekOffsetSec = 0;
-    this.transitionOffset = 0;
+    const stopIsCurrent = () => generation === this.checkTimerGeneration &&
+      (requireAccepted || this.state === 'stopped') && isCurrent?.() !== false;
+    const applyStop = () => {
+      this.clearVoiceSuspend();
+      this.confirmedTailStream = null;
+      this.state = 'stopped';
+      this.playStartTimeMs = 0;
+      this.pausedPositionSec = 0;
+      this.streamSeekOffsetSec = 0;
+      this.transitionOffset = 0;
+    };
+    if (!requireAccepted) applyStop();
 
-    if (pushToDevice) {
-      await this.forEachTarget('stop', t => this.minaService.stopPlay(t.account_id, t.device_id, stopIsCurrent));
+    const accepted = !pushToDevice || await this.forEachTarget(
+      'stop', t => this.minaService.stopPlay(t.account_id, t.device_id, stopIsCurrent),
+    );
+    if (!stopIsCurrent() || (!requireAccepted && this.state !== 'stopped')) return false;
+    if (requireAccepted) {
+      if (!accepted) {
+        if (!this.isVoiceSuspended()) this.resetAutoNextTimer(undefined, false);
+        return false;
+      }
+      applyStop();
     }
-    if (!stopIsCurrent()) return;
 
     songloft.log.info(`[PlaylistManager] Playback stopped pushToDevice=${pushToDevice}`);
 
     // 清掉重载续播锚点：停止之后重载不该再自动出声（#96）
     await this.persistState(false, stoppedPositionSec);
 
-    if (stopIsCurrent()) this.startResumePoll();
+    if (stopIsCurrent() && this.state === 'stopped') this.startResumePoll();
+    return accepted && stopIsCurrent() && this.state === 'stopped';
   }
 
   /**

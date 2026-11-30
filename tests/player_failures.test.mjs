@@ -4473,3 +4473,23 @@ test('standalone artist queue: no-import seed stays in memory and its natural en
     manager.cleanup();
   });
 });
+
+for (const action of ['pause', 'stop']) {
+  test(`remote ${action} keeps playback and retries after the speaker rejects it`, async () => {
+    await withClock(async () => {
+      let calls = 0;
+      const { manager } = player({ service: {
+        pausePlayVerified: async () => ++calls > 1 ? 'paused' : 'failed',
+        stopPlay: async () => ++calls > 1,
+      } });
+      manager.playStartTimeMs = Date.now() - 5_000;
+      const send = () => action === 'pause' ? manager.pause(undefined, true) : manager.stop(true, undefined, true);
+      assert.equal(await send(), false);
+      assert.equal(manager.getStatus().state, 'playing');
+      assert.equal(manager.getCurrentSong().id, songs[0].id);
+      assert.equal(await send(), true);
+      assert.equal(calls, 2);
+      assert.equal(manager.getStatus().state, action === 'pause' ? 'paused' : 'stopped');
+    });
+  });
+}

@@ -29,6 +29,7 @@ import { MemoryService } from './memory';
 import { DLNAReceivers } from './receiver/receivers';
 
 // 导入所有handler注册函数
+import { registerMediaPlayerHandlers } from './handlers/media_players';
 import { registerAccountHandlers } from './handlers/account';
 import { registerAuthHandlers } from './handlers/auth';
 import { registerDeviceHandlers } from './handlers/device';
@@ -270,6 +271,12 @@ async function onInit(): Promise<void> {
   registerLyricHandlers(router);
   registerGroupHandlers(router, configManager, playlistManagerMap);
   registerProgressGroupHandlers(router, configManager);
+  registerMediaPlayerHandlers(
+    router, accountManager, configManager, playlistManagerMap, minaService, groupCoordinator,
+    (accountId, deviceId) => voiceDispatcher.invalidateDevice(accountId, deviceId),
+  );
+  const host = songloft as typeof songloft & { mediaPlayers?: { registerProvider(): Promise<void> } };
+  await host.mediaPlayers?.registerProvider();
 
   // 注册「搜索源候选」的插件间通信入口（其他插件经 comm 自注册）
   registerSearchProviderComm(configManager);
