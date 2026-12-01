@@ -90,7 +90,7 @@ async function harness(run, { multi = false, saved = [] } = {}) {
   globalThis.clearTimeout = id => timers.delete(id);
   const receiver = multi ? new DLNAReceivers(configs, service, players) : new DLNAReceiver(configs, service, players, UUID, new SSDPDiscovery());
   if (multi) await receiver.init();
-  const req = (method, path, headers = {}, body = '') => receiver.handle({ method, path, headers, body, query: '', remoteAddr: '192.168.1.3:12345' });
+  const req = (method, path, headers = {}, body = '', remoteAddr = '192.168.1.3:12345') => receiver.handle({ method, path, headers, body, query: '', remoteAddr });
   const soap = (action, args = {}, serviceName = 'AVTransport') => req('POST', `${ROOT}/${serviceName}/control`, { SOAPACTION: `"${TYPES[serviceName]}#${action}"` }, `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:${action} xmlns:u="${TYPES[serviceName]}">${Object.entries(args).map(([k, v]) => `<${k}>${escapeXML(v)}</${k}>`).join('')}</u:${action}></s:Body></s:Envelope>`);
   const advance = async ms => {
     const end = now + ms;
@@ -101,7 +101,8 @@ async function harness(run, { multi = false, saved = [] } = {}) {
     }
     now = end; await flush();
   };
-  try { await run({ receiver, req, soap, advance, packets, calls, notifications, closed, warnings, bound, timers, storage, service, configs, accounts, manager, managers, players, search: message => receive({ data: btoa(message), remoteAddr: '192.168.1.3:54321' }) }); }
+  const search = (message, remoteAddr = '192.168.1.3:54321') => receive({ data: btoa(message), remoteAddr });
+  try { await run({ receiver, req, soap, advance, packets, calls, notifications, closed, warnings, bound, timers, storage, service, configs, accounts, manager, managers, players, search }); }
   finally {
     await receiver.close();
     globalThis.songloft = originals.songloft; globalThis.fetch = originals.fetch;
@@ -889,6 +890,84 @@ test('fleet configuration rejects invalid addresses and old hosts, and rolls bac
     assert.equal(JSON.parse(result.body).receivers.length, 1);
   }
 }, { multi: true }));
+
+test('configured IPv4 subnets permit custom addresses for discovery, control and same-peer events', async () => {
+  const base_url = 'http://100.70.15.2:58091/music';
+  const peer = '198.18.1.3:12345';
+  const outside = '198.18.2.3:12345';
+  const search = 'M-SEARCH * HTTP/1.1\r\nMAN: "ssdp:discover"\r\nMX: 1\r\nST: upnp:rootdevice\r\n\r\n';
+  let saved;
+  await harness(async h => {
+    const current = h.receiver.status();
+    const [target] = current.receivers;
+    const path = '/dlna/' + target.id;
+    const enabled = { ...config, enabled_ids: [target.id], base_url };
+    assert.equal((await h.req('PUT', '/receiver/config', {}, JSON.stringify(enabled))).statusCode, 400);
+    assert.equal((await h.req('PUT', '/receiver/config', {}, JSON.stringify({
+      ...enabled, allowed_subnets: [' 100.70.15.2/24 ', '198.18.1.0/24', '100.70.15.0/24'],
+    }))).statusCode, 200);
+    assert.deepEqual(h.receiver.status().allowed_subnets, ['100.70.15.0/24', '198.18.1.0/24']);
+    assert.equal((await h.req('PUT', '/receiver/config', {}, JSON.stringify(enabled))).statusCode, 200);
+    assert.deepEqual(h.receiver.status().allowed_subnets, ['100.70.15.0/24', '198.18.1.0/24']);
+    saved = [...h.storage];
+
+    h.search(search, peer);
+    h.search(search, outside);
+    await h.advance(1000);
+    const replies = h.packets.filter(p => p.data.startsWith('HTTP/1.1 200'));
+    assert.deepEqual(replies.map(p => p.address), [peer]);
+    assert.ok(replies[0].data.includes('LOCATION: ' + base_url + '/api/v1/jsplugin/miot' + path + '/device.xml\r\n'));
+    assert.equal((await h.req('GET', path + '/device.xml', {}, '', '[::ffff:198.18.1.3]:12345')).statusCode, 200);
+    assert.equal((await h.req('GET', path + '/device.xml', { 'X-Forwarded-For': '198.18.1.3' }, '', outside)).statusCode, 403);
+    assert.equal((await h.req('GET', path + '/device.xml', {}, '', '')).statusCode, 403);
+    assert.equal((await h.req('GET', path + '/device.xml')).statusCode, 200);
+
+    const control = path + '/AVTransport/control';
+    const soap = { SOAPACTION: '"' + TYPES.AVTransport + '#SetAVTransportURI"' };
+    assert.equal((await h.req('POST', control, soap, flutterBody, peer)).statusCode, 200);
+    const event = path + '/AVTransport/event';
+    const subscribe = callback => h.req('SUBSCRIBE', event, { NT: 'upnp:event', CALLBACK: callback }, '', peer);
+    assert.equal((await subscribe('<http://198.18.1.4:8080/event>')).statusCode, 412);
+    assert.equal((await subscribe('<http://198.18.1.3:8080/event>')).statusCode, 200);
+    await h.advance(100);
+    assert.equal(h.notifications[0].url, 'http://198.18.1.3:8080/event');
+    assert.equal(h.notifications[0].headers['X-Fetch-No-Redirect'], '1');
+
+    await h.receiver.configure({ ...enabled, allowed_subnets: ['100.70.15.0/24'] });
+    assert.equal((await h.req('GET', path + '/device.xml', {}, '', peer)).statusCode, 403);
+    await h.receiver.configure({ ...enabled, base_url: config.base_url, allowed_subnets: [] });
+    assert.deepEqual(h.receiver.status().allowed_subnets, []);
+    assert.equal((await h.req('GET', path + '/device.xml')).statusCode, 200);
+  }, { multi: true });
+  await harness(async h => {
+    const status = h.receiver.status();
+    assert.equal(status.running, true);
+    assert.equal(status.base_url, base_url);
+    assert.deepEqual(status.allowed_subnets, ['100.70.15.0/24', '198.18.1.0/24']);
+    assert.equal((await h.req('GET', '/dlna/' + status.receivers[0].id + '/device.xml', {}, '', peer)).statusCode, 200);
+  }, { multi: true, saved });
+});
+
+test('DLNA saved settings without custom subnets still load and invalid networks cannot replace them', async () => {
+  const id = UUID.slice(5);
+  const saved = [
+    ['dlna_receiver_devices', JSON.stringify([{ key: JSON.stringify(['a', 'd']), uuid: UUID }])],
+    ['dlna_receiver_config', JSON.stringify({ ...config, enabled_ids: [id] })],
+  ];
+  await harness(async h => {
+    assert.equal(h.receiver.status().running, true);
+    assert.deepEqual(h.receiver.status().allowed_subnets, []);
+    const put = fields => h.req('PUT', '/receiver/config', {}, JSON.stringify({ ...config, enabled_ids: [id], ...fields }));
+    for (const allowed_subnets of [null, '198.18.1.0/24', ['0.0.0.0/0'], ['198.18.1.0/33'], ['198.18.01.0/24'], ['198.18.1.0'], ['198.18.1.256/24']]) {
+      assert.equal((await put({ allowed_subnets })).statusCode, 400);
+    }
+    for (const base_url of ['http://0.0.0.0', 'http://127.0.0.1', 'http://239.0.0.1', 'http://255.255.255.255', 'https://198.18.1.2', 'http://198.18.1.2?x=1', 'http://example.net']) {
+      assert.equal((await put({ base_url, allowed_subnets: ['0.0.0.0/1', '128.0.0.0/1'] })).statusCode, 400);
+    }
+    assert.equal(h.receiver.status().base_url, config.base_url);
+    assert.equal(h.receiver.status().running, true);
+  }, { multi: true, saved });
+});
 
 test('a slow speaker command does not block casting to another renderer', async () => harness(async h => {
   h.accounts[0].devices.push({ device_id: 'e', device_name: '卧室', managed: true });

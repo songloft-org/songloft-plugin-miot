@@ -10,6 +10,14 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Apply custom DLNA subnets to saved addresses, discovery, and control
+
+- Scope is [songloft-org/songloft-plugin-miot#154](https://github.com/songloft-org/songloft-plugin-miot/issues/154), with plugin baseline `7c73627`.
+- Evidence: the baseline returned 400 when saving a receiver at `100.70.15.2`. SSDP queries, HTTP peers, and event subscriptions also checked the built-in ranges, so changing URL validation alone would leave senders on custom subnets unable to use the receiver.
+- Rule and verification: apply the CIDRs saved through the management endpoint to the advertised address, SSDP sources, and HTTP peers. Keep event callbacks bound to the subscribing TCP peer with redirects disabled. Regression tests cover server and sender on different subnets, legacy settings, reload after saving, revocation, and 403 responses for out-of-range requests with forwarded headers.
+- Integration check: Songloft `48c3c44` and the candidate plugin saved two `/32` entries at 390px and read them back at 1100px in Docker Chrome 121. A client on the test network received SSDP and GENA responses, got HTTP 200 from a SOAP status query, and verified HTTP 403 for a TCP peer outside the allowed ranges. This check used no physical phone or speaker.
+- Seen 1× (2026-12-01). Status: fixed in this working tree.
+
 ### Separate song scoring from playlist lookup in voice playback
 
 - Scope is [MIoT #153](https://github.com/songloft-org/songloft-plugin-miot/issues/153), with plugin baseline `d386830` and QuickJS host baseline `f48ac3d`.

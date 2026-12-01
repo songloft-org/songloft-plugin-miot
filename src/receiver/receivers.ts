@@ -4,9 +4,11 @@ import type { MinaService } from '../service/service';
 import type { DeviceTargetRef } from '../types';
 import type { PlaylistManagerMap } from '../player/manager';
 import { SSDPDiscovery } from './discovery';
-import { DLNAReceiver, httpURL, isLAN, newUUID, peerIP } from './receiver';
+import { DLNAReceiver, newUUID } from './receiver';
+import { isAllowedPeer, normalizeAllowedSubnets, peerIP, validateBaseURL } from './network';
 
-interface Settings { enabled: boolean; name: string; base_url: string; enabled_ids: string[]; }
+interface Settings { enabled: boolean; name: string; base_url: string; enabled_ids: string[]; allowed_subnets: string[]; }
+type SettingsInput = Omit<Settings, 'allowed_subnets'> & { allowed_subnets?: unknown };
 interface Identity { key: string; uuid: string; }
 interface Target { key: string; account_id: string; device_id: string; name: string; group_id: string; members: DeviceTargetRef[]; available: boolean; error: string; }
 const CONFIG_KEY = 'dlna_receiver_config';
@@ -14,7 +16,7 @@ const IDENTITIES_KEY = 'dlna_receiver_devices';
 const keyOf = (account: string, device: string) => JSON.stringify([account, device]);
 
 export class DLNAReceivers {
-  private config: Settings = { enabled: false, name: 'Songloft 小爱音箱', base_url: '', enabled_ids: [] };
+  private config: Settings = { enabled: false, name: 'Songloft 小爱音箱', base_url: '', enabled_ids: [], allowed_subnets: [] };
   private identities: Identity[] = [];
   private receivers = new Map<string, DLNAReceiver>();
   private discovery = new SSDPDiscovery();
@@ -46,16 +48,17 @@ export class DLNAReceivers {
     this.scheduleRefresh();
   }
 
-  private validate(input: Settings): Settings {
+  private validate(input: SettingsInput): Settings {
     if (!input || typeof input.enabled !== 'boolean' || typeof input.name !== 'string' || !input.name.trim()
       || input.name.trim().length > 80 || typeof input.base_url !== 'string') throw new Error('接收器配置无效');
     const enabledIds = input.enabled_ids ?? [];
     if (!Array.isArray(enabledIds) || enabledIds.length > 4096 || enabledIds.some(id => typeof id !== 'string' || !this.identities.some(i => i.uuid === 'uuid:' + id))) throw new Error('DLNA 目标开关配置无效，请刷新设备列表');
-    const next = { enabled: input.enabled, name: input.name.trim(), base_url: input.base_url.trim().replace(/\/+$/, ''), enabled_ids: [...new Set(enabledIds)] };
-    if (next.enabled) {
-      const base = httpURL(next.base_url);
-      if (!next.base_url.startsWith('http://') || !isLAN(base.host) || base.host.startsWith('127.') || base.path.includes('?')) throw new Error('服务器地址须为局域网 HTTP IPv4 地址，可包含部署子路径');
-    }
+    const { allowed_subnets = this.config.allowed_subnets } = input;
+    const next = {
+      enabled: input.enabled, name: input.name.trim(), base_url: input.base_url.trim().replace(/\/+$/, ''),
+      enabled_ids: [...new Set(enabledIds)], allowed_subnets: normalizeAllowedSubnets(allowed_subnets),
+    };
+    if (next.enabled) validateBaseURL(next.base_url, next.allowed_subnets);
     return next;
   }
 
@@ -106,7 +109,11 @@ export class DLNAReceivers {
       }
       const duplicate = targets.some(t => t.key !== target.key && t.name.slice(0, 36) === target.name.slice(0, 36));
       const name = `${this.config.name.slice(0, 30)} · ${target.name.slice(0, 36)}${duplicate ? ` (${identity.uuid.slice(-8)})` : ''}`;
-      const next = { enabled: this.config.enabled && this.config.enabled_ids.includes(identity.uuid.slice(5)) && target.available, base_url: this.config.base_url, name, account_id: target.account_id, device_id: target.device_id, group_id: target.group_id, members: target.members };
+      const next = {
+        enabled: this.config.enabled && this.config.enabled_ids.includes(identity.uuid.slice(5)) && target.available,
+        base_url: this.config.base_url, allowed_subnets: this.config.allowed_subnets, name,
+        account_id: target.account_id, device_id: target.device_id, group_id: target.group_id, members: target.members,
+      };
       const status = receiver.status();
       if (Object.entries(next).some(([key, value]) => key !== 'name' && JSON.stringify(status[key as keyof typeof next]) !== JSON.stringify(value)) || (next.enabled && !status.running)) {
         await receiver.configure(next);
@@ -135,7 +142,7 @@ export class DLNAReceivers {
     return '';
   }
 
-  async configure(input: Settings): Promise<void> {
+  async configure(input: SettingsInput): Promise<void> {
     return this.serial(async () => {
       if (this.closed) throw new Error('接收器已关闭');
       const next = this.validate(input);
@@ -194,7 +201,7 @@ export class DLNAReceivers {
         return json(this.status(supported));
       } catch (error) { return json({ error: error instanceof Error ? error.message : String(error) }, 400); }
     }
-    if (!isLAN(peerIP(String(req.remoteAddr || '')))) return json({ error: 'DLNA 仅允许局域网访问，需支持对端地址的新版宿主' }, 403);
+    if (!isAllowedPeer(peerIP(String(req.remoteAddr || '')), this.config.allowed_subnets)) return json({ error: 'DLNA 仅允许已授权的 IPv4 网段访问，需支持对端地址的新版宿主' }, 403);
     await this.refresh();
     const match = req.path.match(/^\/dlna\/([\da-f-]{36})(\/.*)$/);
     if (!match) return { statusCode: 404, body: '' };

@@ -5,12 +5,14 @@ import type { DeviceTargetRef } from '../types';
 import type { PlaylistManager, PlaylistManagerMap } from '../player/manager';
 import { child, escapeXML, parseXML } from './xml';
 import type { SSDPDiscovery } from './discovery';
+import { httpURL, isAllowedPeer, peerIP, validateBaseURL } from './network';
 import { clock, description, DEVICE, PROTOCOL_INFO, SCHEMAS, scpd, ServiceName, soapFault, soapResult, SSDP_ADDR, TYPES, UPnPError } from './protocol';
 
 export interface ReceiverConfig {
   enabled: boolean;
   name: string;
   base_url: string;
+  allowed_subnets: string[];
   account_id: string;
   device_id: string;
   group_id: string;
@@ -21,24 +23,6 @@ interface Subscription {
   initial: boolean; sending: boolean; latest: string;
 }
 
-export function peerIP(address: string): string {
-  return address.replace(/^\[::ffff:([\d.]+)\]:\d+$/, '$1').replace(/^([\d.]+):\d+$/, '$1');
-}
-export function isLAN(ip: string): boolean {
-  if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return false;
-  const p = ip.split('.').map(Number);
-  if (p.some(n => n > 255) || p.map(String).join('.') !== ip) return false;
-  return p[0] === 10 || p[0] === 127 || (p[0] === 192 && p[1] === 168)
-    || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 169 && p[1] === 254);
-}
-export function httpURL(value: string): { host: string; path: string } {
-  // Do not depend on the host's lightweight URL polyfill for authority parsing.
-  const m = value.match(/^https?:\/\/([^/?#]+)([^#]*)$/i);
-  if (!m || /[\s\\\x00-\x1f\x7f]/.test(value) || m[1].includes('@')) throw new Error('需要有效的 HTTP/HTTPS 地址');
-  const authority = m[1].match(/^([a-z\d.-]+)(?::(\d+))?$/i);
-  if (!authority || (authority[2] && (+authority[2] < 1 || +authority[2] > 65535))) throw new Error('不支持该地址');
-  return { host: authority[1].toLowerCase(), path: m[2] || '/' };
-}
 function header(req: HTTPRequest, name: string): string {
   const key = Object.keys(req.headers || {}).find(k => k.toLowerCase() === name.toLowerCase());
   return key ? req.headers[key].trim() : '';
@@ -56,7 +40,7 @@ export function newUUID(): string {
 }
 
 export class DLNAReceiver {
-  private config: ReceiverConfig = { enabled: false, name: '', base_url: '', account_id: '', device_id: '', group_id: '', members: [] };
+  private config: ReceiverConfig = { enabled: false, name: '', base_url: '', allowed_subnets: [], account_id: '', device_id: '', group_id: '', members: [] };
   private socket = '';
   private accepting = false;
   private generation = 0;
@@ -111,9 +95,13 @@ export class DLNAReceiver {
     });
   }
 
-  async configure(input: ReceiverConfig): Promise<void> {
+  async configure(input: Omit<ReceiverConfig, 'allowed_subnets'> & { allowed_subnets?: string[] }): Promise<void> {
     return this.serial(async () => {
-      const next: ReceiverConfig = { enabled: input.enabled, name: input.name?.trim(), base_url: input.base_url?.trim().replace(/\/+$/, ''), account_id: input.account_id, device_id: input.device_id, group_id: input.group_id, members: input.members.map(m => ({ ...m })) };
+      const next: ReceiverConfig = {
+        enabled: input.enabled, name: input.name?.trim(), base_url: input.base_url?.trim().replace(/\/+$/, ''),
+        allowed_subnets: [...(input.allowed_subnets ?? [])], account_id: input.account_id,
+        device_id: input.device_id, group_id: input.group_id, members: input.members.map(m => ({ ...m })),
+      };
       await this.validate(next);
       const previous = this.config;
       this.lastError = '';
@@ -137,8 +125,7 @@ export class DLNAReceiver {
     if (typeof config.enabled !== 'boolean' || typeof config.name !== 'string' || !config.name || config.name.length > 80
       || typeof config.base_url !== 'string' || typeof config.account_id !== 'string' || typeof config.device_id !== 'string') throw new Error('接收器配置无效');
     if (!config.enabled) return;
-    const base = httpURL(config.base_url);
-    if (!config.base_url.startsWith('http://') || !isLAN(base.host) || base.host.startsWith('127.') || base.path.includes('?')) throw new Error('服务器地址须为局域网 HTTP IPv4 地址，可包含部署子路径');
+    validateBaseURL(config.base_url, config.allowed_subnets);
     if (!config.members.length || config.members[0].account_id !== config.account_id || config.members[0].device_id !== config.device_id) throw new Error('接收器成员无效');
     for (const member of config.members) {
       const devices = await this.configs.getDevices(member.account_id);
@@ -190,7 +177,7 @@ export class DLNAReceiver {
   }
   private onSearch(event: NetDataEvent): void {
     const ip = peerIP(event.remoteAddr);
-    if (!this.socket || !isLAN(ip) || this.searchTimers.size >= 32) return;
+    if (!this.socket || !isAllowedPeer(ip, this.config.allowed_subnets) || this.searchTimers.size >= 32) return;
     const raw = atob(event.data);
     if (raw.length > 4096 || !raw.startsWith('M-SEARCH * HTTP/1.1\r\n')) return;
     const headers: Record<string, string> = {};
@@ -251,7 +238,7 @@ export class DLNAReceiver {
   }
 
   async handle(req: HTTPRequest): Promise<HTTPResponse> {
-    if (!isLAN(requestPeer(req))) return this.json({ error: 'DLNA 仅允许局域网访问，需支持对端地址的新版宿主' }, 403);
+    if (!isAllowedPeer(requestPeer(req), this.config.allowed_subnets)) return this.json({ error: 'DLNA 仅允许已授权的 IPv4 网段访问，需支持对端地址的新版宿主' }, 403);
     if (!this.accepting || !this.config.enabled) return { statusCode: 503, body: 'Receiver disabled' };
     if (!req.path.startsWith(this.root() + '/')) return { statusCode: 404, body: '' };
     const path = req.path.slice(this.root().length);
@@ -505,7 +492,7 @@ export class DLNAReceiver {
       const match = callback.match(/^<(http:\/\/[^<>]+)>$/);
       if (nt !== 'upnp:event' || !match) throw new Error('Invalid callback');
       url = match[1];
-      if (httpURL(url).host !== peer || !isLAN(peer)) throw new Error('Callback must target TCP peer');
+      if (httpURL(url).host !== peer) throw new Error('Callback must target TCP peer');
     } catch { return { statusCode: 412, body: '' }; }
     if (this.subscriptions.size >= 16) return { statusCode: 503, body: '' };
     const subscription: Subscription = { sid: newUUID(), service, callback: url, peer, expires: Date.now() + ttl * 1000, seq: 0, initial: true, sending: false, latest: '' };

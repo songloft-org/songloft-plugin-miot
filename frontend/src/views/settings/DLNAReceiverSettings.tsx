@@ -25,6 +25,7 @@ interface ReceiverStatus {
   enabled: boolean;
   name: string;
   base_url: string;
+  allowed_subnets: string[];
   enabled_ids: string[];
   running: boolean;
   host_supported: boolean;
@@ -53,6 +54,7 @@ const pageState = {
       enabled: false,
       name: "Songloft 小爱音箱",
       base_url: "",
+      allowed_subnets: "",
       enabled_ids: [] as string[],
     });
     const status = ref<ReceiverStatus | null>(null);
@@ -111,6 +113,7 @@ const pageState = {
           form.enabled_ids = result.enabled_ids.slice();
           form.name = result.name;
           form.base_url = result.base_url || state.config.server_host;
+          form.allowed_subnets = (result.allowed_subnets ?? []).join(", ");
         }
       } catch (cause) {
         if (!disposed && current === revision) error.value = messageOf(cause);
@@ -129,9 +132,11 @@ const pageState = {
       try {
         const result = await put<ReceiverStatus>("/receiver/config", {
           ...form,
+          allowed_subnets: form.allowed_subnets.split(/[\s,，]+/).filter(Boolean),
         });
         if (disposed) return;
         status.value = result;
+        form.allowed_subnets = (result.allowed_subnets ?? []).join(", ");
         error.value = status.value.error;
         notify(
           form.enabled ? "DLNA 接收器已开启" : "DLNA 接收器已关闭",
@@ -251,6 +256,21 @@ export default function DLNAReceiverSettings(props: any) {
             disabled={vm.saving}
             placeholder="http://192.168.1.10:58091"
             aria-label="DLNA 服务器地址"
+          ></SlInput>
+        </SettingRow>
+        <SettingRow
+          title="允许投放的自定义 IPv4 网段"
+          stacked
+          subtitle="使用自定义网段时，在此填写服务器和投放设备使用的自定义网段，多个网段用逗号分隔。"
+        >
+          <SlInput
+            modelValue={vm.form.allowed_subnets}
+            onUpdateModelValue={($event: any) => {
+              vm.form.allowed_subnets = $event;
+            }}
+            disabled={vm.saving}
+            placeholder="100.70.15.0/24, 198.18.1.0/24"
+            aria-label="允许投放的自定义 IPv4 网段"
           ></SlInput>
         </SettingRow>
         <NativeView className="form-body dlna-form-body">

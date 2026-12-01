@@ -10,6 +10,8 @@
 
 服务器地址须为手机、电脑和音箱都能访问的 HTTP IPv4 地址，例如 `http://192.168.1.10:58091`。子路径部署可填写 `http://192.168.1.10:58091/music`。使用支持 DLNA 的发送端应用搜索该名称，然后投放 MP3 音乐。手机本地文件须由发送端提供可访问的 HTTP 地址；发送端需保持在线。
 
+默认接受 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16` 和 IPv4 链路本地网段。使用自定义网段时，在「允许投放的自定义 IPv4 网段」中填写服务器或发送端使用的自定义网段。例如服务器地址为 `http://100.70.15.2:58091`，可填写 `100.70.15.0/24`。服务器和发送端使用不同的自定义网段时，填入两者并用逗号分隔。只添加可信的网段，网段内的设备可直接发现并控制接收器。该设置支持最多 16 个 IPv4 CIDR，可用 `/32` 指定单个地址。保存网段变更会重启已启用的插件接收器，正在进行的投放需重新开始。
+
 接收器通过 SSDP（UDP 多播 `239.255.255.250:1900`）发现。服务器须接入同一局域网并允许多播；Linux Docker 部署建议使用 host 网络。宿主需包含本功能的配套修改（HTTP 对端地址、UPnP 扩展方法及 UDP 地址复用）；旧宿主上设置页会提示升级。全部音箱共用一个 SSDP socket 和 Songloft 的 HTTP 端口，无需按音箱分配端口；插件没有额外监听 8200。共享 UDP 1900 端口要求其它监听服务也允许地址复用，绑定失败会显示启动错误。若与 NAS 自带 DLNA 服务共存时无法发现，应结合启动错误和实际监听端口排查，不能仅凭其它项目的 8200 配置断定本插件端口冲突。
 
 设备描述中的服务 URL 使用以 `/` 开头的路径，保留部署子路径，以兼容直接拼接服务器地址的发送端。发现广播的 `LOCATION` 仍为完整 HTTP 地址。更新插件后，请在发送端重新搜索并选择接收器，避免继续使用缓存的旧服务 URL。
@@ -24,6 +26,6 @@
 
 外部投放仅接管所选独立音箱或分组；接管时会停止原歌单的自动切歌及恢复探测；用户主动播放新歌单时结束该接管。关闭接收器会停止仍由它控制的播放、撤销发现广播并释放 socket、定时器和订阅；不会自动恢复原歌单。
 
-`GET/PUT /api/v1/jsplugin/miot/receiver/config` 是需要 JWT 的管理端点，返回强类型配置及运行状态。配置字段为 `enabled`（总开关）、`enabled_ids`（已选择目标的 `id` 数组，默认空）、`name`（名称前缀）、`base_url`。保存时应保留 GET 返回的隐藏成员 ID，避免丢失退组后的选择；未知目标 ID 返回 400。返回的 `receivers` 数组包含每台接收器的 `id`、`account_id`、`device_id`、`name`、`group_id`（独立音箱为空）、`members`、`enabled`（目标开关）、`available`（配置条件是否满足）、`running`、`state`、`error` 及媒体状态；音箱目标来自已管理设备，不再通过单个 `account_id/device_id` 选择。不可用分组仍在 `receivers` 中，以 `available=false` 和 `error` 说明原因，并保留开关选择。每台接收器统一使用 `/dlna/<id>/*` 协议路径。`/api/v1/jsplugin/miot/dlna/<id>/*` 是免 JWT 的局域网协议端点，校验宿主传入的 TCP 对端地址；不应通过公网反代公开这些路径。事件回调仅允许 HTTP IPv4 地址，且 IP 必须等于订阅请求的 TCP 对端，不跟随回调重定向。
+`GET/PUT /api/v1/jsplugin/miot/receiver/config` 是需要 JWT 的管理端点，返回强类型配置及运行状态。配置字段为 `enabled`（总开关）、`enabled_ids`（已选择目标的 `id` 数组，默认空）、`name`（名称前缀）、`base_url` 和 `allowed_subnets`（自定义 IPv4 CIDR 字符串数组，默认空）。PUT 省略 `allowed_subnets` 时保留当前值，传空数组清空。保存时应保留 GET 返回的隐藏成员 ID，避免丢失退组后的选择；未知目标 ID 返回 400。返回的 `receivers` 数组包含每台接收器的 `id`、`account_id`、`device_id`、`name`、`group_id`（独立音箱为空）、`members`、`enabled`（目标开关）、`available`（配置条件是否满足）、`running`、`state`、`error` 及媒体状态；音箱目标来自已管理设备，不再通过单个 `account_id/device_id` 选择。不可用分组仍在 `receivers` 中，以 `available=false` 和 `error` 说明原因，并保留开关选择。每台接收器统一使用 `/dlna/<id>/*` 协议路径。`/api/v1/jsplugin/miot/dlna/<id>/*` 是免 JWT 的局域网协议端点，校验宿主传入的 TCP 对端地址；不应通过公网反代公开这些路径。事件回调仅允许 HTTP IPv4 地址，且 IP 必须等于订阅请求的 TCP 对端，不跟随回调重定向。
 
 验证命令：后端 `npx tsc --noEmit`、`node --test tests/dlna_receiver.test.mjs tests/player_failures.test.mjs tests/player_transition.test.mjs`；前端 `npm run typecheck`、`npm test`、`npm run build`。真实发送端和音箱的网络可达性、固件暂停行为仍需实机验证。

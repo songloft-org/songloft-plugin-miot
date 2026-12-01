@@ -10,6 +10,14 @@
 
 ## 条目
 
+### DLNA 自定义网段要贯通地址保存、发现和控制
+
+- 范围：[songloft-org/songloft-plugin-miot#154](https://github.com/songloft-org/songloft-plugin-miot/issues/154)，插件基线 `7c73627`。
+- 证据：基线用例保存 `100.70.15.2` 的接收器地址返回 400。同一套网段限制还用于 SSDP 查询、HTTP 对端和事件订阅，只放宽表单或 URL 校验会让自定义网段的发送端仍无法使用。
+- 规则与验证：用经管理接口保存的 CIDR 同时校验广播地址、SSDP 来源和 HTTP 对端。事件回调继续绑定订阅请求的 TCP 对端并禁用重定向。回归覆盖跨网段的服务器与发送端、旧配置加载、保存后重载、移除授权及网段外请求携带代理头仍返回 403。
+- 实测：Songloft `48c3c44` 和本次插件包在 Docker Chrome 121 的 390px 页面保存两个 `/32`，1100px 页面重新打开后读回。隔离网络上的客户端收到 SSDP 响应和 GENA 通知，SOAP 状态查询返回 200，网段外 TCP 对端返回 403。未使用真实手机或音箱。
+- Seen 1× (2026-12-01)。状态：本次工作树已修复。
+
 ### 语音点歌把歌曲评分和歌单定位分开
 
 - 范围是 [MIoT #153](https://github.com/songloft-org/songloft-plugin-miot/issues/153)，插件基线 `d386830`，QuickJS 宿主基线 `f48ac3d`。
