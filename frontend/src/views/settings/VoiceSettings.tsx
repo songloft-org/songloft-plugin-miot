@@ -108,6 +108,8 @@ const pageState = {
       sleep_timer: '定时停止',
       cancel_sleep_timer: '取消定时',
       query_sleep_timer: '查询定时',
+      remote_caller_intercom_enter: '进入远程呼唤对讲模式',
+      remote_caller_intercom_exit: '退出远程呼唤对讲模式',
     };
     const commandIcons: Record<string, string> = {
       play_playlist: 'queue_music',
@@ -123,6 +125,8 @@ const pageState = {
       sleep_timer: 'bedtime',
       cancel_sleep_timer: 'timer_off',
       query_sleep_timer: 'timer',
+      remote_caller_intercom_enter: 'forum',
+      remote_caller_intercom_exit: 'forum',
     };
     const parameterLabels: Record<string, string> = {
       random: '随机播放',
@@ -325,6 +329,15 @@ const pageState = {
     function commandKey(command: VoiceCommand, index: number): string {
       return `${command.type}:${command.param || ''}:${index}`;
     }
+    function isIntercomCommand(command: VoiceCommand): boolean {
+      return command.type === 'remote_caller_intercom_enter' || command.type === 'remote_caller_intercom_exit';
+    }
+    function defaultIntercomKeyword(command: VoiceCommand): string {
+      return command.type === 'remote_caller_intercom_enter' ? '发信息' : '退出对讲';
+    }
+    function customKeywordsOf(command: VoiceCommand): string[] {
+      return keywordsOf(command).filter(word => !isIntercomCommand(command) || word !== defaultIntercomKeyword(command));
+    }
     function keywordsOf(command: VoiceCommand): string[] {
       if (command.keywords?.length) return command.keywords;
       if (command.patterns?.length) return command.patterns;
@@ -380,6 +393,10 @@ const pageState = {
       index: number,
       keywordIndex: number,
     ): Promise<void> {
+      if (isIntercomCommand(command) && keywordsOf(command)[keywordIndex] === defaultIntercomKeyword(command)) {
+        notify('默认口令不能删除，可以在下方添加自定义口令', 'warning');
+        return;
+      }
       if (keywordsOf(command).length <= 1) {
         notify('每条命令至少保留一个口令词', 'warning');
         return;
@@ -1349,8 +1366,22 @@ export default function VoiceSettings(props: any) {
                       ></SlSwitch>
                     </NativeView>
                     <NativeView className="command-keywords">
+                      {vm.isIntercomCommand(command) ? (
+                        <>
+                          <NativeView className="command-param">
+                            <text>默认</text>
+                          </NativeView>
+                          <NativeView className="command-keyword">
+                            <NativeView>
+                              <text>{displayText(vm.defaultIntercomKeyword(command))}</text>
+                            </NativeView>
+                          </NativeView>
+                        </>
+                      ) : null}
                       {renderItems(
-                        vm.keywordsOf(command),
+                        vm.isIntercomCommand(command)
+                          ? vm.customKeywordsOf(command)
+                          : vm.keywordsOf(command),
                         (keyword, keywordIndex) => (
                           <NativeView
                             key={`${keyword}-${keywordIndex}`}
@@ -1363,7 +1394,7 @@ export default function VoiceSettings(props: any) {
                               ariaLabel={`删除口令词 ${keyword}`}
                               disabled={vm.commandSaving}
                               bindtap={($event: any) => {
-                                vm.removeKeyword(command, index, keywordIndex);
+                                vm.removeKeyword(command, index, vm.isIntercomCommand(command) ? vm.keywordsOf(command).indexOf(keyword) : keywordIndex);
                               }}
                               button
                             >
