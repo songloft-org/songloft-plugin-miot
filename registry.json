@@ -1,0 +1,6 @@
+{
+  "name": "智能音箱（MIoT）",
+  "plugins": [
+    "https://raw.githubusercontent.com/songloft-org/songloft-plugin-miot/main/plugin.json"
+  ]
+}
