@@ -21,6 +21,7 @@ import { GroupCoordinator } from './group/coordinator';
 import { Scheduler } from './schedule/scheduler';
 import { TaskExecutor } from './schedule/executor';
 import { ConversationMonitor } from './conversation/monitor';
+import { RemoteCallerIntercom } from './conversation/remote-caller-intercom';
 import { VoiceEngine } from './voicecmd/engine';
 import { AIAnalyzer } from './voicecmd/ai_analyzer';
 import { getDefaultVoiceCommands } from './voicecmd/engine';
@@ -108,6 +109,7 @@ let playlistManagerMap: PlaylistManagerMap;
 let groupCoordinator: GroupCoordinator;
 let scheduler: Scheduler;
 let conversationMonitor: ConversationMonitor;
+let remoteCallerIntercom: RemoteCallerIntercom;
 let voiceEngine: VoiceEngine;
 let indexingManager: IndexingManager;
 let memoryService: MemoryService;
@@ -306,8 +308,12 @@ async function onInit(): Promise<void> {
       });
   }, 100);
 
-  // 注册 VoiceEngine 回调（独立于启停生命周期）
-  conversationMonitor.registerCallback('voice_engine', (msg) => {
+  // Miot 后台接管对讲模式；普通语音消息仍交给 VoiceDispatcher。
+  remoteCallerIntercom = new RemoteCallerIntercom((accountId, deviceId, text) =>
+    minaService.textToSpeech(accountId, deviceId, text),
+  );
+  conversationMonitor.registerCallback('voice_engine', async (msg) => {
+    if (await remoteCallerIntercom.handle(msg)) return;
     voiceDispatcher.submit(msg);
   });
 
@@ -329,6 +335,7 @@ async function onInit(): Promise<void> {
 
 async function onDeinit(): Promise<void> {
   songloft.log.info('MIoT 智能音箱插件停止...');
+  remoteCallerIntercom?.close();
   voiceDispatcher?.close();
   aiChat?.close();
   voiceEngine?.close();
