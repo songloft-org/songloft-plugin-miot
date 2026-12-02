@@ -10,6 +10,14 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Expand conditionally rendered sections to verify Lynx template bindings
+
+- Scope is [songloft-org/songloft-plugin-miot#157](https://github.com/songloft-org/songloft-plugin-miot/issues/157), plugin v2026.12.2.2 (`b7b2f2d`) and Songloft v2.13.14 (`a58fe65`).
+- Docker Chrome 121 reproduced `isIntercomCommand is not a function` when expanding the command list on both LAN and loopback addresses. `340aca2` added three functions called by the template and omitted them from the `createState` return value. Type checking passed because the template context returned by `usePageState` leaves those properties untyped.
+- Return the functions called by the template from `createState`. The browser regression opens the section with the packaged plugin, checks that both default intercom phrases have no delete button, and deletes a custom phrase before reading back the result through `/voice-commands`.
+- In the embedded Web app, the same WASM asset returned 200 or 304 and the preload warning appeared with each package. The released package crashed on expand, and the fixed package displayed 23 command groups. The Web fallback interaction regression passed on both addresses. Plugin v2026.11.30.2 also expanded successfully in the fallback over LAN.
+- Seen 1× (2026-12-02).
+
 ### Apply custom DLNA subnets to saved addresses, discovery, and control
 
 - Scope is [songloft-org/songloft-plugin-miot#154](https://github.com/songloft-org/songloft-plugin-miot/issues/154), with plugin baseline `7c73627`.

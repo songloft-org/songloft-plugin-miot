@@ -250,6 +250,56 @@ const base = process.env.MIOT_TEST_BASE_URL || "http://127.0.0.1:30617";
         ),
     );
     await click(".library-heading .sl-button", "设置");
+    stage = "voice commands expand";
+    const { commands } = await api("/voice-commands");
+    const enterType = "remote_caller_intercom_enter";
+    const customKeyword = "开始对讲测试";
+    const enter = commands.find((command) => command.type === enterType);
+    assert.ok(enter);
+    await api("/voice-commands", "POST", {
+      commands: commands.map((command) =>
+        command === enter
+          ? { ...command, keywords: [...command.keywords, customKeyword] }
+          : command,
+      ),
+    });
+    try {
+      await click(".category", "语音");
+      await click(".voice-section-nav-item", "规则与测试");
+      await click(".advanced-toggle", "展开语音口令配置");
+      assert.deepEqual(errors, []);
+      await page.waitForFunction(() => {
+        const root = document.getElementById("plugin-view").shadowRoot;
+        const keywords = [
+          ...root.querySelectorAll(".voice-command-list .command-keyword"),
+        ];
+        return ["发信息", "退出对讲"].every((word) =>
+          keywords.some(
+            (element) =>
+              element.textContent.trim() === word &&
+              !element.querySelector(".native-button"),
+          ),
+        );
+      });
+      stage = "voice commands delete custom keyword";
+      await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url().endsWith("/api/voice-commands") &&
+            response.request().method() === "POST",
+        ),
+        click(`.command-keyword [arialabel="删除口令词 ${customKeyword}"]`),
+      ]);
+      const { commands: updated } = await api("/voice-commands");
+      assert.deepEqual(
+        updated.find((command) => command.type === enterType).keywords,
+        enter.keywords,
+      );
+    } finally {
+      await api("/voice-commands", "POST", { commands });
+    }
+    stage = "schedule create";
+    await click(".page-toolbar .sl-button");
     await click(".category", "定时");
     await click(".sl-button", "新建任务");
     await fill("任务名称", taskName);
@@ -418,6 +468,7 @@ const base = process.env.MIOT_TEST_BASE_URL || "http://127.0.0.1:30617";
     console.log(
       JSON.stringify({
         passed: true,
+        voiceCommands: ["expand", "delete custom keyword"],
         schedule: ["create", "update", "delete"],
         scheduleSelection: true,
         multiline: true,

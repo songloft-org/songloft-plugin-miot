@@ -10,6 +10,14 @@
 
 ## 条目
 
+### 展开按需渲染区块验证 Lynx 模板绑定
+
+- 范围：[songloft-org/songloft-plugin-miot#157](https://github.com/songloft-org/songloft-plugin-miot/issues/157)，插件 v2026.12.2.2（`b7b2f2d`），Songloft v2.13.14（`a58fe65`）。
+- Docker Chrome 121 通过局域网 IP 和回环地址都复现了展开口令时的 `isIntercomCommand is not a function`。`340aca2` 加入了三个模板要调用的函数，但 `createState` 没有返回它们。类型检查能通过，因为 `usePageState` 返回的模板上下文未约束这些属性。
+- 把模板调用的函数加入 `createState` 的返回值。浏览器回归使用实际插件包点击展开，检查「发信息」「退出对讲」都无法删除，再删除一个自定义词并通过 `/voice-commands` 读回保存结果。
+- 实测：嵌入 Web 的同一 WASM 资源在旧包与修复包均返回 200 或 304，且两次运行都出现预加载告警。旧包展开失败，修复包渲染 23 组口令。两个地址的 Web 回退交互回归均通过，v2026.11.30.2 在局域网 Web 回退页也能正常展开。
+- Seen 1× (2026-12-02)。
+
 ### DLNA 自定义网段要贯通地址保存、发现和控制
 
 - 范围：[songloft-org/songloft-plugin-miot#154](https://github.com/songloft-org/songloft-plugin-miot/issues/154)，插件基线 `7c73627`。
