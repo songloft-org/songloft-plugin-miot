@@ -207,18 +207,21 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
           .getElementById("plugin-view")
           .shadowRoot.querySelector(".select-overlay"),
     );
-    const list = await page.evaluate(() => {
-      const r = document
-        .getElementById("plugin-view")
-        .shadowRoot.querySelector(".songs-scroll")
-        .getBoundingClientRect();
-      return { x: r.x + r.width / 2, y: r.y + Math.min(r.height / 2, 100) };
+    const rail = await page.waitForFunction(() => {
+      const root = document.getElementById("plugin-view").shadowRoot;
+      const scrollbar = root.querySelector(".song-scrollbar");
+      if (!scrollbar) return false;
+      const { right, bottom } = scrollbar.getBoundingClientRect();
+      return { x: right - 12, y: bottom - 3 };
     });
-    await page.mouse.move(list.x, list.y);
-    await page.mouse.wheel({ deltaY: 6300 });
+    const trackEnd = await rail.jsonValue();
+    await page.mouse.click(trackEnd.x, trackEnd.y);
     for (let i = 0; i < 60 && !releaseSecond; i++)
       await new Promise((r) => setTimeout(r, 100));
-    assert.ok(releaseSecond, "scroll should request the next page");
+    assert.ok(
+      releaseSecond,
+      "jumping to the loaded end should request the next page",
+    );
     assert.equal(requestedPages.filter((p) => p.offset === 100).length, 1);
     assert.ok(
       await page.evaluate(() =>
@@ -257,6 +260,15 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
     );
     assert.ok(
       requestedPages.some((p) => p.keyword === "Song 999" && p.offset === 0),
+    );
+    assert.equal(
+      await page.evaluate(() =>
+        document
+          .getElementById("plugin-view")
+          .shadowRoot.querySelector(".song-scrollbar"),
+      ),
+      null,
+      "a search result that fits should not have a scrollbar",
     );
     assert.deepEqual(errors, []);
     console.log(

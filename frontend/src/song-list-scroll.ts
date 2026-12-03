@@ -34,6 +34,11 @@ export function useSongListScroll({
       .exec();
   }, [request, ready]);
 
+  function seek(top: number) {
+    setStart(Math.max(0, Math.floor(top / rowHeight) - 5));
+    setRequest({ top });
+  }
+
   return {
     start,
     onScroll(top: number) {
@@ -43,5 +48,6 @@ export function useSongListScroll({
       setStart(Math.max(0, index - 5));
       setRequest({ top: Math.max(0, index * rowHeight - 120) });
     },
+    seek,
   };
 }

@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "@lynx-js/react";
-import { createVerticalDrag, volumeBounds } from "./vertical-drag";
+import {
+  createVerticalDrag,
+  measureVerticalTrack,
+  verticalPointerY,
+} from "./vertical-drag";
 let sequence = 0;
 export function VerticalVolume({
   value,
@@ -21,34 +25,11 @@ export function VerticalVolume({
   const web =
     typeof SystemInfo !== "undefined" &&
     String((SystemInfo as any).platform).toLowerCase() === "web";
-  const pointerY = (event: any) =>
-    Number(
-      web
-        ? (event.clientY ??
-            event.touches?.[0]?.clientY ??
-            event.changedTouches?.[0]?.clientY ??
-            event.detail?.y)
-        : (event.detail?.y ?? event.touches?.[0]?.clientY),
-    );
-  const measure = (selector: string) =>
-    new Promise<{ top: number; height: number }>((resolve, reject) =>
-      lynx
-        .createSelectorQuery()
-        .select(selector)
-        .invoke({
-          method: "boundingClientRect",
-          success: resolve as any,
-          fail: reject,
-        })
-        .exec(),
-    );
+  const pointerY = (event: any) => verticalPointerY(event, web);
   const drag = useMemo(
     () =>
       createVerticalDrag(
-        () =>
-          Promise.all([measure("#" + id.current), measure("#miot-app")]).then(
-            ([track, root]) => volumeBounds(track, root, web),
-          ),
+        () => measureVerticalTrack(id.current, web),
         (v) => {
           setDraft(v);
           callbacks.current.onPreview(v);

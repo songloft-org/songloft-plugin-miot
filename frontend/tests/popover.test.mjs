@@ -15,7 +15,7 @@ async function load(name) {
   );
 }
 const { placePopover } = await load("position");
-const { volumeFromY, volumeBounds, createVerticalDrag } =
+const { volumeFromY, volumeBounds, createVerticalDrag, verticalPointerY } =
   await load("vertical-drag");
 test("native plugin volume normalizes the nested host and status-bar offset", () => {
   const bounds = volumeBounds(
@@ -28,6 +28,17 @@ test("native plugin volume normalizes the nested host and status-bar offset", ()
   assert.deepEqual(
     volumeBounds({ top: 345.09, height: 148.36 }, { top: 78.18 }, true),
     { top: 345.09, height: 148.36 },
+  );
+});
+test("embedded web drags prefer the Lynx view coordinate over the DOM viewport", () => {
+  assert.equal(verticalPointerY({ y: 171, clientY: 225 }, true), 171);
+  assert.equal(
+    verticalPointerY({ touches: [{ y: 171, clientY: 225 }] }, true),
+    171,
+  );
+  assert.equal(
+    verticalPointerY({ changedTouches: [{ y: 171, clientY: 225 }] }, true),
+    171,
   );
 });
 for (const [name, root, trigger, width, height] of [

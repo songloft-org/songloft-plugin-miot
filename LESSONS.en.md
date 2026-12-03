@@ -10,6 +10,14 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Use plugin-view coordinates for vertical drags in embedded Lynx
+
+- In MIoT v2026.12.2.3 (`f997b5f`), the overflowing playlist fixture had lost its draggable scrollbar. Commit `68b915e` removed the old control during the Lynx migration. See [songloft-org/songloft#608](https://github.com/songloft-org/songloft/issues/608).
+- During restoration, DOM `clientY` worked in the standalone Web page. In the embedded player it included a 54px host toolbar offset, which Lynx had already subtracted from `boundingClientRect`. Clicking the top of the track took the 1,000-song fixture to a scroll offset of 6,296px.
+- Match coordinate spaces before calculating scroll offsets. On Web use Lynx's mouse `y` and view-relative touch coordinates. On Android normalize measurements against the plugin root. Exercise drag and track clicks in the embedded player and check the actual scroll offset, pagination requests, and scrollbar visibility after a short search. See `frontend/tests/fast_scroll.browser.cjs` and `frontend/tests/paging.browser.cjs`.
+- Docker Chromium 121 passed the standalone and embedded Web regressions against host `9fa3c23`. The Android 14 emulator loaded the same native bundle, reached song 1,000 and the footer by dragging, then returned to song 1 with a track tap.
+- Seen 1× (2026-12-03).
+
 ### Expand conditionally rendered sections to verify Lynx template bindings
 
 - Scope is [songloft-org/songloft-plugin-miot#157](https://github.com/songloft-org/songloft-plugin-miot/issues/157), plugin v2026.12.2.2 (`b7b2f2d`) and Songloft v2.13.14 (`a58fe65`).

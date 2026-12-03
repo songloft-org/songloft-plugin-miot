@@ -1,4 +1,4 @@
-// Exercise browser wheel input against a fully loaded song list.
+// Exercise wheel, mouse drag, and touch drag against a fully loaded song list.
 const assert = require("node:assert/strict");
 const puppeteer = require(process.env.BROWSER_PUPPETEER || "puppeteer");
 const base = process.env.MIOT_TEST_BASE_URL || "http://127.0.0.1:30617";
@@ -192,6 +192,73 @@ const fixtures = {
       songRequests,
       1,
       "all 1,000 fixture songs were loaded before scrolling",
+    );
+    const rail = await page.evaluate(() => {
+      const root = window.miotTestRoot();
+      const track = root.querySelector(".song-scrollbar");
+      if (!track) return null;
+      const rect = track.getBoundingClientRect();
+      const thumb = root
+        .querySelector(".song-scrollbar-thumb")
+        .getBoundingClientRect();
+      return {
+        x: rect.left + rect.width / 2,
+        top: rect.top,
+        bottom: rect.bottom,
+        thumb: thumb.top + thumb.height / 2,
+      };
+    });
+    assert.ok(
+      rail,
+      "the overflowing song list must show a draggable scrollbar",
+    );
+    await page.mouse.move(rail.x, rail.thumb);
+    await page.mouse.down();
+    await page.mouse.move(rail.x, rail.bottom - 8, { steps: 12 });
+    const bottom = await page.waitForFunction(() => {
+      const list = window.miotTestRoot().querySelector(".songs-scroll");
+      const max = list.scrollHeight - list.clientHeight;
+      return (
+        Math.abs(max - list.scrollTop) <= 2 && { top: list.scrollTop, max }
+      );
+    });
+    const atBottom = await bottom.jsonValue();
+    await page.mouse.up();
+    await page.mouse.click(rail.x, rail.top + 3);
+    await page.waitForFunction(
+      () =>
+        window.miotTestRoot().querySelector(".songs-scroll").scrollTop === 0,
+    );
+    if (width < 600) {
+      const session = await page.target().createCDPSession();
+      await session.send("Emulation.setTouchEmulationEnabled", {
+        enabled: true,
+      });
+      const touch = (type, y) =>
+        session.send("Input.dispatchTouchEvent", {
+          type,
+          touchPoints: y === undefined ? [] : [{ x: rail.x, y }],
+        });
+      await touch("touchStart", rail.top + 18);
+      await touch("touchMove", (rail.top + rail.bottom) / 2);
+      await page.waitForFunction(() => {
+        const list = window.miotTestRoot().querySelector(".songs-scroll");
+        const fraction =
+          list.scrollTop / (list.scrollHeight - list.clientHeight);
+        return fraction > 0.45 && fraction < 0.55;
+      });
+      await touch("touchEnd");
+      await session.detach();
+    }
+    console.log(
+      JSON.stringify({
+        scrollbar: {
+          width,
+          embedded: Boolean(embedded),
+          touch: width < 600,
+          ...atBottom,
+        },
+      }),
     );
     assert.deepEqual(errors, []);
   } finally {

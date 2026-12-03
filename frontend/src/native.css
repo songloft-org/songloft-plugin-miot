@@ -327,6 +327,9 @@ text {
   font-size: 12px;
   color: var(--md-on-surface-variant);
 }
+.song-list-header.with-scrollbar {
+  padding-right: calc(var(--song-inset) + 24px);
+}
 .song-index {
   width: var(--song-index-width);
   flex-shrink: 0;
@@ -351,11 +354,43 @@ text {
   width: 88px;
   flex-shrink: 0;
 }
-.songs-scroll {
+.songs-scroll-body {
   flex: 1;
   min-height: 0;
+  flex-direction: row;
   width: 100%;
+}
+.songs-scroll {
+  flex: 1;
+  min-width: 0;
+  width: 0;
   height: 100%;
+}
+.song-scrollbar {
+  position: relative;
+  width: 24px;
+  flex-shrink: 0;
+  touch-action: none;
+  cursor: ns-resize;
+}
+.song-scrollbar-track,
+.song-scrollbar-thumb {
+  position: absolute;
+  pointer-events: none;
+}
+.song-scrollbar-track {
+  top: 0;
+  bottom: 0;
+  left: 10px;
+  width: 4px;
+  border-radius: 2px;
+  background-color: var(--md-surface-container-highest);
+}
+.song-scrollbar-thumb {
+  left: 8px;
+  width: 8px;
+  border-radius: 4px;
+  background-color: var(--md-outline);
 }
 .song-row {
   flex-shrink: 0;

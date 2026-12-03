@@ -92,6 +92,15 @@ test("repeated locate sends a new command after a manual scroll away from the sa
   assert.equal(h.calls.at(-1).params.smooth, false);
 });
 
+test("scrollbar seeks prepare the native virtual rows and keep the exact offset", () => {
+  const h = harness();
+  h.flush();
+  h.scroll.seek(38625);
+  h.flush();
+  assert.equal(h.scroll.start, 598);
+  assert.equal(h.calls.at(-1).params.offset, 38625);
+});
+
 test("a pending reset waits for the list to replace its loading skeleton", () => {
   const h = harness();
   h.update({ ready: false });

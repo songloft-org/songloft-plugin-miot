@@ -8,7 +8,7 @@ import {
   useState,
 } from "@lynx-js/react";
 import { getTheme, onPush, onThemeChange } from "@songloft/lynx-plugin-sdk";
-import { watch } from "@vue/reactivity";
+import { ref, watch } from "@vue/reactivity";
 import { CompactSettingsContext, themeColors } from "./ui/theme";
 import { useObserved, useObservedFields, classes } from "./page-state";
 import {
@@ -23,6 +23,7 @@ import * as store from "./store";
 import { get, post, query, messageOf } from "./api";
 import { stopChatSocket, setChatVisible } from "./chat-stream";
 import { Cover, CoverPlaceholder } from "./Cover";
+import { SongScrollbar } from "./SongScrollbar";
 import { useSongListScroll } from "./song-list-scroll";
 import { createPlayerDetails } from "./player-details";
 import { paletteFromMetadata } from "./player-palette";
@@ -278,9 +279,11 @@ function PopupMenu({
   );
 }
 
-function SongListHeader() {
+function SongListHeader({ hasScrollbar = false }: { hasScrollbar?: boolean }) {
   return (
-    <view className="song-list-header">
+    <view
+      className={classes(["song-list-header", hasScrollbar && "with-scrollbar"])}
+    >
       <text className="song-index">#</text>
       <view className="song-header-cover" />
       <text className="song-header-title">标题</text>
@@ -435,10 +438,17 @@ function SongList() {
   ]);
   const { width, height, locateSong } = useContext(Viewport),
     rowHeight = 64;
+  const [listHeight, setListHeight] = useState(0);
+  const [footerHeight, setFooterHeight] = useState(0);
+  const scrollTop = useMemo(() => ref(0), []);
+  useEffect(() => {
+    scrollTop.value = 0;
+  }, [state.selectedPlaylistId, state.songSearch]);
   const {
     start,
     onScroll,
     locate: scrollToSong,
+    seek: scrollToOffset,
   } = useSongListScroll({
     rowHeight,
     playlistId: state.selectedPlaylistId,
@@ -459,6 +469,8 @@ function SongList() {
   };
   const songs = store.visibleSongs.value;
   const web = String(SystemInfo.platform).toLowerCase() === "web";
+  const contentHeight = songs.length * rowHeight + footerHeight;
+  const hasScrollbar = listHeight > 8 && contentHeight > listHeight;
   // Web lays out loaded rows ahead of scrolling and skips offscreen painting.
   // Native keeps the fixed window updated by its scroll events.
   const first = web ? 0 : Math.min(start, Math.max(0, songs.length - 30));
@@ -755,68 +767,89 @@ function SongList() {
           </SlEmptyState>
         ) : state.selectedPlaylistId ? (
           <>
-            {!narrow && <SongListHeader />}
-            <scroll-view
-              id="miot-song-list"
-              className={classes([
-                "songs-scroll",
-                web && "songs-scroll-web",
-                web && state.playerBusy && "songs-playback-busy",
-              ])}
-              aria-busy={web && state.playerBusy ? true : undefined}
-              scroll-y
-              bindscroll={(event: any) => {
-                const top = Number(event.detail.scrollTop || 0);
-                if (!web) onScroll(top);
-                if (top + height >= songs.length * rowHeight - rowHeight * 10)
-                  void store.loadMoreSongs();
-              }}
+            {!narrow && <SongListHeader hasScrollbar={hasScrollbar} />}
+            <view
+              className="songs-scroll-body"
+              flatten={false}
+              bindlayoutchange={(event) => setListHeight(event.detail.height)}
             >
-              {!web && (
-                <view
-                  style={{ height: `${first * rowHeight}px`, flexShrink: 0 }}
-                />
-              )}
-              {rows}
-              {!web && (
-                <view
-                  style={{
-                    height: `${(songs.length - end) * rowHeight}px`,
-                    flexShrink: 0,
-                  }}
-                />
-              )}
-              <view className="songs-page-feedback">
-                <text className="muted">
-                  {state.songsHasMore
-                    ? `已加载 ${state.songs.length} 首${state.songsTotal !== null && !isVirtualPlaylist ? ` / 共 ${state.songsTotal} 首` : ""}`
-                    : state.songSearch.trim()
-                      ? `找到 ${songs.length} 首`
-                      : `已全部加载，共 ${songs.length} 首`}
-                </text>
-                {!!state.songsMoreError && (
-                  <text className="songs-page-error" text-maxline="3">
-                    加载失败：{state.songsMoreError}
-                  </text>
-                )}
-                {state.songsHasMore && (
-                  <SlButton
-                    label={
-                      state.songsLoadingMore
-                        ? "正在加载…"
-                        : state.songsMoreError
-                          ? "重试加载"
-                          : "加载更多"
-                    }
-                    disabled={state.songsLoadingMore}
-                    onClick={() => run(() => store.loadMoreSongs(true))}
+              <scroll-view
+                id="miot-song-list"
+                className={classes([
+                  "songs-scroll",
+                  web && "songs-scroll-web",
+                  web && state.playerBusy && "songs-playback-busy",
+                ])}
+                aria-busy={web && state.playerBusy ? true : undefined}
+                scroll-y
+                bindscroll={(event: any) => {
+                  const top = Number(event.detail.scrollTop || 0);
+                  scrollTop.value = top;
+                  if (!web) onScroll(top);
+                  if (top + height >= songs.length * rowHeight - rowHeight * 10)
+                    void store.loadMoreSongs();
+                }}
+              >
+                {!web && (
+                  <view
+                    style={{ height: `${first * rowHeight}px`, flexShrink: 0 }}
                   />
                 )}
-              </view>
-              {!songs.length && !state.songsHasMore && (
-                <text className="empty-state muted">没有匹配的歌曲</text>
+                {rows}
+                {!web && (
+                  <view
+                    style={{
+                      height: `${(songs.length - end) * rowHeight}px`,
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
+                <view
+                  className="songs-page-feedback"
+                  flatten={false}
+                  bindlayoutchange={(event) => setFooterHeight(event.detail.height)}
+                >
+                  <text className="muted">
+                    {state.songsHasMore
+                      ? `已加载 ${state.songs.length} 首${state.songsTotal !== null && !isVirtualPlaylist ? ` / 共 ${state.songsTotal} 首` : ""}`
+                      : state.songSearch.trim()
+                        ? `找到 ${songs.length} 首`
+                        : `已全部加载，共 ${songs.length} 首`}
+                  </text>
+                  {!!state.songsMoreError && (
+                    <text className="songs-page-error" text-maxline="3">
+                      加载失败：{state.songsMoreError}
+                    </text>
+                  )}
+                  {state.songsHasMore && (
+                    <SlButton
+                      label={
+                        state.songsLoadingMore
+                          ? "正在加载…"
+                          : state.songsMoreError
+                            ? "重试加载"
+                            : "加载更多"
+                      }
+                      disabled={state.songsLoadingMore}
+                      onClick={() => run(() => store.loadMoreSongs(true))}
+                    />
+                  )}
+                </view>
+                {!songs.length && !state.songsHasMore && (
+                  <text className="empty-state muted">没有匹配的歌曲</text>
+                )}
+              </scroll-view>
+              {hasScrollbar && (
+                <SongScrollbar
+                  key={JSON.stringify([state.selectedPlaylistId, state.songSearch])}
+                  viewportHeight={listHeight}
+                  contentHeight={contentHeight}
+                  scrollTop={scrollTop}
+                  web={web}
+                  onSeek={scrollToOffset}
+                />
               )}
-            </scroll-view>
+            </view>
           </>
         ) : (
           <SlEmptyState
