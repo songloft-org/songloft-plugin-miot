@@ -79,6 +79,7 @@ test("virtual library page advances through a radio-only page without treating i
     const u = new URL(path, "http://fixture");
     assert.equal(u.searchParams.get("exclude_playlist_labels"), "none");
     assert.equal(u.searchParams.get("sort"), "id");
+    assert.equal(u.searchParams.get("type"), "local,remote");
     return {
       songs: [
         { id: 1, type: "radio" },

@@ -18,7 +18,7 @@ export async function playlistPage(
   if (isAllSongsPlaylist(id)) {
     page = await callHostAPI(
       "GET",
-      `/api/v1/songs?${args}&sort=id&order=asc&exclude_playlist_labels=none`,
+      `/api/v1/songs?${args}&type=local,remote&sort=id&order=asc&exclude_playlist_labels=none`,
     );
   } else if (id < 0) {
     const rows = managers.findByPlaylistId(id)?.getSongs() || [];

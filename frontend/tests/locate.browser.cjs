@@ -193,15 +193,26 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
         .getBoundingClientRect();
       return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
     });
-    await page.mouse.move(point.x, point.y);
-    await page.mouse.wheel({ deltaY: -100000 });
-    await page.waitForFunction(
-      () =>
-        document
-          .getElementById("plugin-view")
-          .shadowRoot.querySelector(".songs-scroll").scrollTop < 10,
-    );
-    result.manualTop = await snapshot();
+    const browseAway = async () => {
+      const { top } = await snapshot();
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.wheel({ deltaY: -8000 });
+      await page.waitForFunction(
+        (previousTop) => {
+          const root = document.getElementById("plugin-view").shadowRoot;
+          const list = root.querySelector(".songs-scroll");
+          const selected = root.querySelector(".song-row.selected");
+          return (
+            list.scrollTop < previousTop - 2000 &&
+            selected?.getBoundingClientRect().top > list.getBoundingClientRect().bottom
+          );
+        },
+        {},
+        top,
+      );
+    };
+    await browseAway();
+    result.manualScroll = await snapshot();
     start = Date.now();
     await click(".current-song-locate");
     await page.waitForFunction(
@@ -229,17 +240,7 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
     const loadedLocateMs = [result.second.elapsedMs],
       requestCount = requestedPages.length;
     for (let cycle = 0; cycle < 10; cycle++) {
-      await page.mouse.move(point.x, point.y);
-      await page.mouse.wheel({ deltaY: -100000 });
-      await page.waitForFunction(() => {
-        const root = document.getElementById("plugin-view").shadowRoot;
-        return (
-          root.querySelector(".songs-scroll").scrollTop < 10 &&
-          root
-            .querySelector(".song-row .song-title")
-            ?.textContent.startsWith("Song 1 ")
-        );
-      });
+      await browseAway();
       const t = Date.now();
       await click(".current-song-locate");
       await page.waitForFunction(

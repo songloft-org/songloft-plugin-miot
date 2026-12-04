@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "@lynx-js/react";
-import { useObservedFields, type Ref } from "./page-state";
+import { ref, useObservedFields, type Ref } from "./page-state";
 import {
   createVerticalDrag,
   measureVerticalTrack,
@@ -14,15 +14,22 @@ export function SongScrollbar({
   contentHeight,
   scrollTop,
   web,
+  onSeekStart,
+  onSeekCancel,
   onSeek,
+  onCommit,
 }: {
   viewportHeight: number;
   contentHeight: number;
   scrollTop: Ref<number>;
   web: boolean;
+  onSeekStart: () => void;
+  onSeekCancel: () => void;
   onSeek: (top: number) => void;
+  onCommit: (top: number) => Promise<void>;
 }) {
-  useObservedFields(() => [scrollTop.value]);
+  const dragTop = useMemo(() => ref<number | null>(null), []);
+  useObservedFields(() => [scrollTop.value, dragTop.value]);
   const trackHeight = viewportHeight - 2 * scrollbarInset;
   const maxScroll = contentHeight - viewportHeight;
   const thumbHeight = Math.min(
@@ -30,13 +37,14 @@ export function SongScrollbar({
     Math.max(36, (trackHeight * viewportHeight) / contentHeight),
   );
   const thumbTop =
-    Math.max(0, Math.min(1, scrollTop.value / maxScroll)) *
+    Math.max(0, Math.min(1, (dragTop.value ?? scrollTop.value) / maxScroll)) *
     (trackHeight - thumbHeight);
   const geometry = useRef({ thumbHeight, thumbTop, maxScroll });
-  const seek = useRef(onSeek);
+  const actions = useRef({ onSeek, onCommit });
   const lastTarget = useRef<number | undefined>(undefined);
+  const dragGeneration = useRef(0);
   geometry.current = { thumbHeight, thumbTop, maxScroll };
-  seek.current = onSeek;
+  actions.current = { onSeek, onCommit };
 
   const drag = useMemo(
     () =>
@@ -57,9 +65,15 @@ export function SongScrollbar({
         (target) => {
           if (lastTarget.current === target) return;
           lastTarget.current = target;
-          seek.current(target);
+          dragTop.value = target;
+          actions.current.onSeek(target);
         },
-        undefined,
+        (target) => {
+          const generation = dragGeneration.current;
+          void actions.current.onCommit(target).finally(() => {
+            if (generation === dragGeneration.current) dragTop.value = null;
+          });
+        },
         (y, { top, height, grabOffset, thumbHeight, maxScroll }) => {
           const fraction =
             (y - top - grabOffset) / Math.max(1, height - thumbHeight);
@@ -68,10 +82,16 @@ export function SongScrollbar({
       ),
     [web],
   );
-  useEffect(() => () => drag.cancel(), [drag]);
+  useEffect(() => () => {
+    dragGeneration.current++;
+    drag.cancel();
+  }, [drag]);
 
   const start = (event: any) => {
+    dragGeneration.current++;
     lastTarget.current = undefined;
+    dragTop.value = null;
+    onSeekStart();
     drag.start(verticalPointerY(event, web));
   };
   const move = (event: any) => drag.move(verticalPointerY(event, web));
@@ -88,7 +108,12 @@ export function SongScrollbar({
       catchtouchstart={start}
       catchtouchmove={move}
       catchtouchend={end}
-      catchtouchcancel={drag.cancel}
+      catchtouchcancel={() => {
+        dragGeneration.current++;
+        drag.cancel();
+        dragTop.value = null;
+        onSeekCancel();
+      }}
       catchmousedown={start}
       catchmousemove={move}
       catchmouseup={end}

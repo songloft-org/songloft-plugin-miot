@@ -531,6 +531,100 @@ test("locating a song shares an in-flight page and stops as soon as its row is l
   assert.equal(calls, 2);
 });
 
+test("a distant seek fetches one bounded page, and both neighbouring pages keep absolute positions", async () => {
+  const offsets = [];
+  const writes = [];
+  const s = statusStore({
+    paged: true,
+    get: async (path) => {
+      if (!path.includes("/songs")) return null;
+      const params = new URL(path, "http://fixture").searchParams;
+      const offset = Number(params.get("offset"));
+      const count = Number(params.get("limit"));
+      offsets.push(offset);
+      return { ...songPage(offset + 1, count, offset + count < 10000), total: 10000 };
+    },
+    post: async (path, body) => {
+      writes.push({ path, body: structuredClone(body) });
+      return {};
+    },
+  }).store;
+  await s.selectPlaylist("1");
+  assert.equal(await s.seekSongIndex(9000), 50);
+  assert.deepEqual(offsets, [0, 8950]);
+  assert.equal(s.state.songsFirstOffset, 8950);
+  assert.equal(s.state.songs[50].id, 9001);
+  await s.loadMoreSongs();
+  assert.equal(await s.loadEarlierSongs(), 100);
+  assert.deepEqual(offsets, [0, 8950, 9050, 8850]);
+  assert.equal(s.state.songsFirstOffset, 8850);
+  assert.equal(s.state.songsNextOffset, 9150);
+  assert.deepEqual(
+    Array.from(s.state.songs, (song) => song.id),
+    Array.from({ length: 300 }, (_, index) => 8851 + index),
+  );
+  await s.playSong(s.state.songs[150], 150);
+  const play = writes.find(({ path }) => path === "/player/play");
+  assert.equal(play.body.song_id, 9001);
+  assert.equal(play.body.start_index, 9000);
+});
+
+test("a cancelled distant seek cannot replace the songs for a newer position or playlist", async () => {
+  let late;
+  const s = statusStore({
+    paged: true,
+    get: async (path) => {
+      if (!path.includes("/songs")) return null;
+      const url = new URL(path, "http://fixture");
+      const offset = Number(url.searchParams.get("offset"));
+      if (offset === 8950) return new Promise((resolve) => { late = resolve; });
+      return {
+        ...songPage(offset + (url.pathname.includes("/2/") ? 10001 : 1), 100, true),
+        total: 10000,
+      };
+    },
+  }).store;
+  await s.selectPlaylist("1");
+  const firstSeek = s.seekSongIndex(9000);
+  s.cancelSongSeek();
+  assert.equal(await s.seekSongIndex(4000), 50);
+  late({ ...songPage(8951, 100, true), total: 10000 });
+  assert.equal(await firstSeek, null);
+  assert.equal(s.state.songsFirstOffset, 3950);
+
+  const nextSeek = s.seekSongIndex(9000);
+  await s.selectPlaylist("2");
+  late({ ...songPage(8951, 100, true), total: 10000 });
+  assert.equal(await nextSeek, null);
+  assert.equal(s.state.songs[0].id, 10001);
+  assert.equal(s.state.songsFirstOffset, 0);
+});
+
+test("legacy full responses are fetched once and expose a bounded window in both directions", async () => {
+  const paths = [];
+  const { store } = statusStore({
+    get: async (path) => {
+      if (!path.includes("/songs")) return null;
+      paths.push(path);
+      return songPage(1, 10000, false).songs;
+    },
+  });
+  await store.selectPlaylist("1");
+  assert.equal(store.state.songs.length, 100);
+  assert.equal(store.state.songsTotal, 10000);
+  for (let i = 0; i < 3; i++) assert.equal(await store.loadMoreSongs(), 0);
+  assert.equal(await store.loadMoreSongs(), -100);
+  assert.equal(store.state.songs.length, 400);
+  assert.equal(store.state.songs[0].id, 101);
+  assert.equal(await store.loadEarlierSongs(), 100);
+  assert.equal(store.state.songs.length, 400);
+  assert.equal(store.state.songs[0].id, 1);
+  assert.equal(store.state.songsNextOffset, 400);
+  assert.equal(await store.seekSongIndex(9000), 50);
+  assert.equal(store.state.songs[50].id, 9001);
+  assert.equal(paths.length, 1);
+});
+
 test("failed configuration changes survive the next save and can be retried", async () => {
   const writes = [];
   let fail = true;

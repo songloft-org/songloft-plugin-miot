@@ -483,7 +483,7 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
       () =>
         document
           .getElementById("plugin-view")
-          .shadowRoot.querySelectorAll(".song-row").length === 1000 &&
+          .shadowRoot.querySelectorAll(".song-row").length === 100 &&
         document
           .getElementById("plugin-view")
           .shadowRoot.querySelector(".song-row .song-title")
@@ -494,7 +494,7 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
         () =>
           document
             .getElementById("plugin-view")
-            .shadowRoot.querySelector(".songs-scroll").scrollHeight >= 55000,
+            .shadowRoot.querySelector(".songs-scroll").scrollHeight >= 6400,
       ),
     );
     const listPoint = await page.evaluate(() => {
@@ -717,7 +717,7 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
         fixture: true,
         songs: 1000,
         playlists: 1000,
-        loadedSongRows: 1000,
+        initialSongRows: 100,
         width,
         height,
         commands,

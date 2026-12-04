@@ -121,11 +121,14 @@ export const state = reactive({
   songs: [] as Song[],
   songsLoading: false,
   songsLoadingMore: false,
+  songsSeeking: false,
   songsPaged: false,
   songsHasMore: false,
+  songsFirstOffset: 0,
   songsNextOffset: 0,
   songsError: "",
   songsMoreError: "",
+  songsEarlierError: "",
   songsTotal: null as number | null,
   songSearch: "",
   // 当前设备在当前所选歌单上次播到哪一首。切歌单/切设备都要重取：进度是按
@@ -317,9 +320,15 @@ export async function removeSongFromPlaylist(
       device_id: state.currentDeviceId,
     });
     if (playlistId === state.selectedPlaylistId) {
+      if (legacySongList?.playlistId === playlistId) {
+        legacySongList.songs = legacySongList.songs.filter(
+          (item) => item.id !== song.id,
+        );
+      }
       const loaded = state.songs.some((item) => item.id === song.id);
       songRequest++;
       state.songsLoadingMore = false;
+      state.songsSeeking = false;
       if (loaded && state.songsTotal !== null)
         state.songsTotal = Math.max(0, state.songsTotal - 1);
       if (loaded && state.songsPaged)
@@ -530,7 +539,13 @@ export async function loadPlaylists(): Promise<void> {
     )
   ) {
     state.selectedPlaylistId = "";
+    legacySongList = undefined;
+    songRequest++;
     state.songs = [];
+    state.songsFirstOffset = 0;
+    state.songsHasMore = false;
+    state.songsLoadingMore = false;
+    state.songsSeeking = false;
   }
 }
 
@@ -542,84 +557,200 @@ type SongPage = {
   has_more: boolean;
   total?: number;
 };
-function requestSongPage(playlistId: string, offset: number, keyword: string) {
-  return get<SongPage | Song[]>(
-    `/playlists/${encodeURIComponent(playlistId)}/songs${query({ limit: 100, offset, keyword })}`,
+const songPageSize = 100;
+const maxBufferedSongs = songPageSize * 4;
+let legacySongList: { playlistId: string; songs: Song[] } | undefined;
+
+function legacySongsFor(playlistId: string, keyword: string) {
+  if (legacySongList?.playlistId !== playlistId) return null;
+  const songs = legacySongList.songs;
+  const search = keyword.toLocaleLowerCase("zh-CN");
+  if (!search) return songs;
+  return songs.filter((song) =>
+    [song.title, song.artist, song.album].some((value) =>
+      value?.toLocaleLowerCase("zh-CN").includes(search),
+    ),
   );
 }
-function applySongPage(page: SongPage | Song[], append: boolean) {
-  const rows = Array.isArray(page) ? page : page.songs;
-  state.songs = append
-    ? [
-        ...state.songs,
-        ...rows.filter(
-          (song) => !state.songs.some((old) => old.id === song.id),
-        ),
-      ]
-    : rows;
-  state.songsTotal = Array.isArray(page)
-    ? page.length
-    : typeof page.total === "number" && Number.isFinite(page.total)
-      ? Math.max(0, page.total)
-      : null;
-  state.songsPaged = !Array.isArray(page);
-  state.songsHasMore =
-    !Array.isArray(page) &&
-    page.has_more &&
-    page.next_offset > state.songsNextOffset;
-  state.songsNextOffset = Array.isArray(page) ? page.length : page.next_offset;
+
+async function requestSongPage(
+  playlistId: string,
+  offset: number,
+  keyword: string,
+  limit = songPageSize,
+): Promise<SongPage> {
+  let songs = legacySongsFor(playlistId, keyword);
+  if (!songs) {
+    const request = songRequest;
+    const page = await get<SongPage | Song[]>(
+      `/playlists/${encodeURIComponent(playlistId)}/songs${query({ limit, offset, keyword })}`,
+    );
+    if (!Array.isArray(page)) return page;
+    // Older plugin endpoints return the entire list and ignore offset/keyword.
+    if (request === songRequest) {
+      legacySongList = { playlistId, songs: page };
+      songs = legacySongsFor(playlistId, keyword);
+    }
+    songs ??= page;
+  }
+  const end = Math.min(offset + limit, songs.length);
+  return {
+    songs: songs.slice(offset, end),
+    total: songs.length,
+    next_offset: end,
+    has_more: end < songs.length,
+  };
+}
+function applySongPage(
+  page: SongPage,
+  offset: number,
+  mode: "replace" | "append" | "prepend",
+) {
+  if (mode === "replace") {
+    state.songs = page.songs;
+    state.songsFirstOffset = offset;
+  } else {
+    const existing = new Set(state.songs.map((song) => song.id));
+    const added = page.songs.filter((song) => !existing.has(song.id));
+    if (mode === "prepend") {
+      if (page.next_offset !== state.songsFirstOffset ||
+          added.length !== page.next_offset - offset) {
+        throw new Error("歌单已变化，请重新定位");
+      }
+      const songs = [...added, ...state.songs];
+      const removed = Math.max(0, songs.length - maxBufferedSongs);
+      state.songs = songs.slice(0, maxBufferedSongs);
+      state.songsFirstOffset = offset;
+      if (removed) {
+        state.songsNextOffset -= removed;
+        state.songsHasMore = true;
+      }
+    } else {
+      const songs = [...state.songs, ...added];
+      const removed = Math.max(0, songs.length - maxBufferedSongs);
+      state.songs = songs.slice(removed);
+      state.songsFirstOffset += removed;
+    }
+  }
+  state.songsPaged = true;
+  state.songsTotal = typeof page.total === "number" && Number.isFinite(page.total)
+    ? Math.max(0, page.total)
+    : null;
+  if (mode !== "prepend") {
+    state.songsHasMore = page.has_more && page.next_offset > offset;
+    state.songsNextOffset = page.next_offset;
+  }
 }
 async function loadFirstSongs() {
   const request = ++songRequest;
   state.songs = [];
   state.songsError = "";
   state.songsMoreError = "";
+  state.songsEarlierError = "";
   state.songsTotal = null;
+  state.songsFirstOffset = 0;
   state.songsNextOffset = 0;
   state.songsHasMore = false;
   state.songsPaged = true;
   state.songsLoading = true;
   state.songsLoadingMore = false;
+  state.songsSeeking = false;
   try {
     const page = await requestSongPage(
       state.selectedPlaylistId,
       0,
       state.songSearch.trim(),
     );
-    if (request === songRequest) applySongPage(page, false);
+    if (request === songRequest) applySongPage(page, 0, "replace");
   } catch (error) {
     if (request === songRequest) state.songsError = messageOf(error);
   } finally {
     if (request === songRequest) state.songsLoading = false;
   }
 }
-let pendingSongPage: Promise<void> | undefined;
-export function loadMoreSongs(retry = false): Promise<void> {
-  if (state.songsLoadingMore) return pendingSongPage || Promise.resolve();
+let pendingSongPage: Promise<number> | undefined;
+export function loadMoreSongs(retry = false): Promise<number> {
+  return loadAdjacentSongs(false, retry);
+}
+export function loadEarlierSongs(retry = false): Promise<number> {
+  return loadAdjacentSongs(true, retry);
+}
+function loadAdjacentSongs(earlier: boolean, retry: boolean): Promise<number> {
+  if (state.songsLoadingMore) return pendingSongPage || Promise.resolve(0);
+  const errorField = earlier ? "songsEarlierError" : "songsMoreError";
   if (
-    !state.songsHasMore ||
+    (earlier ? state.songsFirstOffset === 0 : !state.songsHasMore) ||
     state.songsLoading ||
-    (state.songsMoreError && !retry)
+    state.songsSeeking ||
+    (state[errorField] && !retry)
   )
-    return Promise.resolve();
+    return Promise.resolve(0);
   const request = songRequest;
+  const first = state.songsFirstOffset;
+  const offset = earlier
+    ? Math.max(0, state.songsFirstOffset - songPageSize)
+    : state.songsNextOffset;
+  const limit = earlier ? state.songsFirstOffset - offset : songPageSize;
   state.songsLoadingMore = true;
-  state.songsMoreError = "";
+  state[errorField] = "";
   pendingSongPage = (async () => {
     try {
       const page = await requestSongPage(
         state.selectedPlaylistId,
-        state.songsNextOffset,
+        offset,
         state.songSearch.trim(),
+        limit,
       );
-      if (request === songRequest) applySongPage(page, true);
+      if (request === songRequest) {
+        applySongPage(page, offset, earlier ? "prepend" : "append");
+        return first - state.songsFirstOffset;
+      }
     } catch (error) {
-      if (request === songRequest) state.songsMoreError = messageOf(error);
+      if (request === songRequest) state[errorField] = messageOf(error);
     } finally {
       if (request === songRequest) state.songsLoadingMore = false;
     }
+    return 0;
   })();
   return pendingSongPage;
+}
+export function cancelSongSeek() {
+  if (!state.songsSeeking) return;
+  songRequest++;
+  state.songsSeeking = false;
+}
+export async function seekSongIndex(index: number): Promise<number | null> {
+  const total = state.songsTotal;
+  const local = index - state.songsFirstOffset;
+  if (local >= 0 && local < state.songs.length) return local;
+  if (total === null || total <= 0 || !state.songsPaged || state.songsLoading)
+    return null;
+  const offset = Math.max(
+    0,
+    Math.min(index - Math.floor(songPageSize / 2), total - songPageSize),
+  );
+  const request = ++songRequest;
+  state.songsLoadingMore = false;
+  state.songsSeeking = true;
+  try {
+    const page = await requestSongPage(
+      state.selectedPlaylistId,
+      offset,
+      state.songSearch.trim(),
+    );
+    if (request !== songRequest) return null;
+    if (!page.songs.length)
+      throw new Error("这个位置没有歌曲，请重新定位");
+    applySongPage(page, offset, "replace");
+    state.songsMoreError = "";
+    state.songsEarlierError = "";
+    return Math.max(0, Math.min(state.songs.length - 1, index - state.songsFirstOffset));
+  } catch (error) {
+    if (request === songRequest) throw error;
+    return null;
+  } finally {
+    if (request === songRequest) state.songsSeeking = false;
+  }
 }
 export function searchSongs(value: string) {
   state.songSearch = value;
@@ -628,6 +759,7 @@ export function searchSongs(value: string) {
     // Invalidate an outstanding page immediately, before the debounce expires.
     songRequest++;
     state.songsLoadingMore = false;
+    state.songsSeeking = false;
     state.songsLoading = true;
     state.songsMoreError = "";
     songSearchTimer = setTimeout(() => {
@@ -637,11 +769,19 @@ export function searchSongs(value: string) {
 }
 export async function ensureSongLoaded(id: number): Promise<number> {
   const playlistId = state.selectedPlaylistId;
+  cancelSongSeek();
+  const request = songRequest;
+  if (state.songsLoadingMore) await pendingSongPage;
   let index = state.songs.findIndex((song) => song.id === id);
+  const cached = legacySongsFor(playlistId, state.songSearch.trim());
+  if (cached && index < 0 && request === songRequest) {
+    const target = cached.findIndex((song) => song.id === id);
+    return target < 0 ? -1 : (await seekSongIndex(target)) ?? -1;
+  }
   while (
     index < 0 &&
     state.songsHasMore &&
-    playlistId === state.selectedPlaylistId
+    request === songRequest
   ) {
     const offset = state.songsNextOffset;
     await loadMoreSongs();
@@ -650,20 +790,32 @@ export async function ensureSongLoaded(id: number): Promise<number> {
     if (offset === state.songsNextOffset) break;
     index = state.songs.findIndex((song) => song.id === id);
   }
-  return playlistId === state.selectedPlaylistId ? index : -1;
+  while (index < 0 && state.songsFirstOffset > 0 && request === songRequest) {
+    const offset = state.songsFirstOffset;
+    await loadEarlierSongs();
+    if (state.songsEarlierError)
+      throw new Error(`暂时无法定位歌曲：${state.songsEarlierError}`);
+    if (offset === state.songsFirstOffset) break;
+    index = state.songs.findIndex((song) => song.id === id);
+  }
+  return request === songRequest && playlistId === state.selectedPlaylistId ? index : -1;
 }
 export async function selectPlaylist(playlistId: string): Promise<void> {
   stopInitialPlaylistSelection();
   clearTimeout(songSearchTimer);
+  legacySongList = undefined;
   state.selectedPlaylistId = playlistId;
   state.songSearch = "";
   state.songs = [];
   state.songsError = "";
   state.songsMoreError = "";
+  state.songsEarlierError = "";
   state.songsTotal = null;
+  state.songsFirstOffset = 0;
   state.playlistProgress = null;
   songRequest += 1;
   state.songsLoadingMore = false;
+  state.songsSeeking = false;
   state.songsHasMore = false;
   if (!playlistId) {
     state.songsLoading = false;
@@ -786,6 +938,15 @@ export async function playSong(
 ): Promise<void> {
   if (!state.selectedPlaylistId) throw new Error("请先选择歌单");
   const fallbackIndex = state.songs.findIndex((item) => item.id === song.id);
+  const legacyIndex = legacySongsFor(state.selectedPlaylistId, "")?.findIndex(
+    (item) => item.id === song.id,
+  );
+  const startIndex =
+    legacyIndex !== undefined && legacyIndex >= 0
+      ? legacyIndex
+      : fallbackIndex >= 0
+        ? state.songsFirstOffset + fallbackIndex
+        : visibleIndex || 0;
   await runPlayIntent(
     `song:${state.selectedPlaylistId}:${song.id}`,
     async () => {
@@ -793,7 +954,7 @@ export async function playSong(
         ...targetBody(),
         playlist_id: Number(state.selectedPlaylistId),
         song_id: song.id,
-        start_index: fallbackIndex >= 0 ? fallbackIndex : visibleIndex || 0,
+        start_index: startIndex,
       });
       if (accepted) void refreshPlaylistProgress();
       return accepted;

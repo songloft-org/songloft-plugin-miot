@@ -207,20 +207,22 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
           .getElementById("plugin-view")
           .shadowRoot.querySelector(".select-overlay"),
     );
-    const rail = await page.waitForFunction(() => {
+    const position = await page.evaluate(() => {
       const root = document.getElementById("plugin-view").shadowRoot;
-      const scrollbar = root.querySelector(".song-scrollbar");
-      if (!scrollbar) return false;
-      const { right, bottom } = scrollbar.getBoundingClientRect();
-      return { x: right - 12, y: bottom - 3 };
+      const list = root.querySelector(".songs-scroll").getBoundingClientRect();
+      return {
+        x: list.left + list.width / 2,
+        y: list.top + list.height / 2,
+        height: list.height,
+      };
     });
-    const trackEnd = await rail.jsonValue();
-    await page.mouse.click(trackEnd.x, trackEnd.y);
+    await page.mouse.move(position.x, position.y);
+    await page.mouse.wheel({ deltaY: initialHeight - position.height - 200 });
     for (let i = 0; i < 60 && !releaseSecond; i++)
       await new Promise((r) => setTimeout(r, 100));
     assert.ok(
       releaseSecond,
-      "jumping to the loaded end should request the next page",
+      "scrolling to the loaded end should request the next page",
     );
     assert.equal(requestedPages.filter((p) => p.offset === 100).length, 1);
     assert.ok(
@@ -241,6 +243,36 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
       {},
       initialHeight,
     );
+    const rail = await page.waitForFunction(() => {
+      const scrollbar = document
+        .getElementById("plugin-view")
+        .shadowRoot.querySelector(".song-scrollbar");
+      if (!scrollbar) return false;
+      const { right, top, bottom } = scrollbar.getBoundingClientRect();
+      return { x: right - 12, top: top + 3, bottom: bottom - 3 };
+    });
+    const track = await rail.jsonValue();
+    await page.mouse.click(track.x, track.bottom);
+    await page.waitForFunction(() => {
+      const root = document.getElementById("plugin-view").shadowRoot;
+      return [...root.querySelectorAll(".song-title")].some((title) =>
+        title.textContent.startsWith("Song 1000 "),
+      );
+    });
+    assert.deepEqual(
+      requestedPages.map(({ offset }) => offset),
+      [0, 100, 900],
+      "jumping to the playlist end should fetch only the target page",
+    );
+    await page.mouse.click(track.x, track.top);
+    await page.waitForFunction(() => {
+      const root = document.getElementById("plugin-view").shadowRoot;
+      return (
+        root.querySelector(".songs-scroll").scrollTop === 0 &&
+        root.querySelector(".song-title").textContent.startsWith("Song 1 ")
+      );
+    });
+    assert.equal(requestedPages.at(-1).offset, 0);
     const input = await page.evaluateHandle(() =>
       document
         .getElementById("plugin-view")

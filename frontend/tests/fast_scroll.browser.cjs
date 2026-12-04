@@ -1,4 +1,4 @@
-// Exercise wheel, mouse drag, and touch drag against a fully loaded song list.
+// Exercise wheel, mouse drag, and touch drag with a legacy full-list response.
 const assert = require("node:assert/strict");
 const puppeteer = require(process.env.BROWSER_PUPPETEER || "puppeteer");
 const base = process.env.MIOT_TEST_BASE_URL || "http://127.0.0.1:30617";
@@ -110,7 +110,7 @@ const fixtures = {
 
     const point = await page.waitForFunction(() => {
       const list = window.miotTestRoot()?.querySelector(".songs-scroll");
-      if (list?.scrollHeight < 64000) return false;
+      if (list?.scrollHeight < 6400) return false;
       const rect = list?.getBoundingClientRect();
       return rect?.height > 200
         ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
@@ -127,11 +127,16 @@ const fixtures = {
         ({ x, y }) => {
           const root = window.miotTestRoot();
           const list = root.querySelector(".songs-scroll");
-          const result = { start: list.scrollTop, samples: [] };
+          const absoluteTop = () => {
+            const first = list.querySelector(".song-title")?.textContent;
+            const offset = Number(first?.match(/^Song (\d+)$/)?.[1]) - 1;
+            return offset * 64 + list.scrollTop;
+          };
+          const result = { start: absoluteTop(), samples: [] };
           window.miotScrollProbe = result;
           const sample = () => {
             if (window.miotScrollProbe !== result) return;
-            const top = list.scrollTop;
+            const top = absoluteTop();
             const title = root
               .elementFromPoint(x, y)
               ?.closest(".song-row")
@@ -191,7 +196,7 @@ const fixtures = {
     assert.equal(
       songRequests,
       1,
-      "all 1,000 fixture songs were loaded before scrolling",
+      "the legacy response should be read once and paged locally",
     );
     const rail = await page.evaluate(() => {
       const root = window.miotTestRoot();
@@ -212,23 +217,71 @@ const fixtures = {
       rail,
       "the overflowing song list must show a draggable scrollbar",
     );
+    await page.evaluate(() => {
+      const list = window.miotTestRoot().querySelector(".songs-scroll");
+      const { get, set } = Object.getOwnPropertyDescriptor(
+        Element.prototype,
+        "scrollTop",
+      );
+      const samples = [];
+      let resets = 0;
+      const sample = () => {
+        const top = list.scrollTop;
+        if (top !== samples.at(-1)?.top)
+          samples.push({ top, time: performance.now() });
+      };
+      sample();
+      list.addEventListener("scroll", sample);
+      Object.defineProperty(list, "scrollTop", {
+        configurable: true,
+        get() {
+          return get.call(this);
+        },
+        set(top) {
+          if (top === 0) resets++;
+          set.call(this, top);
+        },
+      });
+      window.miotDragReport = () => {
+        sample();
+        list.removeEventListener("scroll", sample);
+        delete list.scrollTop;
+        return { resets, samples };
+      };
+    });
     await page.mouse.move(rail.x, rail.thumb);
     await page.mouse.down();
     await page.mouse.move(rail.x, rail.bottom - 8, { steps: 12 });
+    await page.mouse.up();
     const bottom = await page.waitForFunction(() => {
       const list = window.miotTestRoot().querySelector(".songs-scroll");
       const max = list.scrollHeight - list.clientHeight;
       return (
+        list.querySelectorAll(".song-title")[list.querySelectorAll(".song-title").length - 1]
+          ?.textContent === "Song 1000" &&
         Math.abs(max - list.scrollTop) <= 2 && { top: list.scrollTop, max }
       );
     });
     const atBottom = await bottom.jsonValue();
-    await page.mouse.up();
-    await page.mouse.click(rail.x, rail.top + 3);
-    await page.waitForFunction(
-      () =>
-        window.miotTestRoot().querySelector(".songs-scroll").scrollTop === 0,
+    const drag = await page.evaluate(() => window.miotDragReport());
+    const maxGap = Math.round(
+      Math.max(
+        0,
+        ...drag.samples.slice(1).map(({ time }, i) => time - drag.samples[i].time),
+      ),
     );
+    console.log(JSON.stringify({ drag: { ...drag, maxGap } }));
+    assert.equal(
+      drag.resets,
+      0,
+      "dragging down must never reset the list to the top",
+    );
+    await page.mouse.click(rail.x, rail.top + 3);
+    await page.waitForFunction(() => {
+      const list = window.miotTestRoot().querySelector(".songs-scroll");
+      return list.scrollTop === 0 &&
+        list.querySelector(".song-title")?.textContent === "Song 1";
+    });
     if (width < 600) {
       const session = await page.target().createCDPSession();
       await session.send("Emulation.setTouchEmulationEnabled", {
@@ -241,13 +294,14 @@ const fixtures = {
         });
       await touch("touchStart", rail.top + 18);
       await touch("touchMove", (rail.top + rail.bottom) / 2);
+      await touch("touchEnd");
       await page.waitForFunction(() => {
         const list = window.miotTestRoot().querySelector(".songs-scroll");
-        const fraction =
-          list.scrollTop / (list.scrollHeight - list.clientHeight);
-        return fraction > 0.45 && fraction < 0.55;
+        const first = list.querySelector(".song-title")?.textContent;
+        const index = Number(first?.match(/^Song (\d+)$/)?.[1]) +
+          Math.floor(list.scrollTop / 64);
+        return index > 450 && index < 550;
       });
-      await touch("touchEnd");
       await session.detach();
     }
     console.log(

@@ -6,11 +6,19 @@ import ts from "typescript";
 function harness() {
   const values = [],
     effects = [],
-    calls = [];
+    calls = [],
+    frames = new Map();
+  let nextFrame = 0;
   let cursor = 0,
     dirty = true,
     scroll;
-  let props = { rowHeight: 64, playlistId: "1", search: "", ready: true };
+  let props = {
+    rowHeight: 64,
+    playlistId: "1",
+    search: "",
+    ready: true,
+    web: false,
+  };
   const hooks = {
     useState(initial) {
       const i = cursor++;
@@ -26,10 +34,18 @@ function harness() {
     useEffect(callback, deps) {
       const i = cursor++,
         old = values[i];
-      if (!old || deps.some((value, j) => !Object.is(value, old[j]))) {
-        values[i] = deps;
-        effects.push(callback);
+      if (!old || deps.some((value, j) => !Object.is(value, old.deps[j]))) {
+        const effect = { deps, cleanup: undefined };
+        values[i] = effect;
+        effects.push(() => {
+          old?.cleanup?.();
+          effect.cleanup = callback();
+        });
       }
+    },
+    useRef(initial) {
+      const i = cursor++;
+      return (values[i] ??= { current: initial });
     },
   };
   const source = readFileSync(
@@ -49,7 +65,23 @@ function harness() {
       }),
     }),
   };
-  new Function("require", "exports", "lynx", js)(() => hooks, exports, lynx);
+  new Function(
+    "require",
+    "exports",
+    "lynx",
+    "requestAnimationFrame",
+    "cancelAnimationFrame",
+    js,
+  )(
+    () => hooks,
+    exports,
+    lynx,
+    (callback) => {
+      frames.set(++nextFrame, callback);
+      return nextFrame;
+    },
+    (frame) => frames.delete(frame),
+  );
   function flush() {
     for (let round = 0; dirty && round < 10; round++) {
       dirty = false;
@@ -65,6 +97,12 @@ function harness() {
       return scroll;
     },
     flush,
+    frame() {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      for (const callback of callbacks) callback();
+      return flush();
+    },
     update(next) {
       props = { ...props, ...next };
       dirty = true;
@@ -92,13 +130,56 @@ test("repeated locate sends a new command after a manual scroll away from the sa
   assert.equal(h.calls.at(-1).params.smooth, false);
 });
 
-test("scrollbar seeks prepare the native virtual rows and keep the exact offset", () => {
+test("native scrollbar seeks prepare rows only for the latest offset in a frame", () => {
+  const h = harness();
+  h.flush();
+  const count = h.calls.length;
+  h.scroll.seek(16384);
+  h.scroll.seek(38625);
+  h.flush();
+  assert.equal(h.calls.length, count);
+  h.frame();
+  assert.equal(h.scroll.start, 598);
+  assert.equal(h.calls.length, count + 1);
+  assert.equal(h.calls.at(-1).params.offset, 38625);
+});
+
+test("Web scrollbar seeks use offsets without mounting a native window", () => {
+  const h = harness();
+  h.update({ web: true });
+  const count = h.calls.length;
+  h.scroll.seek(1024);
+  h.scroll.seek(38625);
+  h.frame();
+  assert.equal(h.scroll.start, 0);
+  assert.equal(h.calls.length, count + 1);
+  assert.deepEqual(h.calls.at(-1).params, { offset: 38625, smooth: false });
+});
+
+test("committing a jump cancels the queued preview and prepares native rows", () => {
+  const h = harness();
+  h.flush();
+  const count = h.calls.length;
+  h.scroll.seek(524288);
+  h.scroll.jump(563216);
+  h.flush();
+  h.frame();
+  assert.equal(h.scroll.start, 8795);
+  assert.equal(h.calls.length, count + 1);
+  assert.equal(h.calls.at(-1).params.offset, 563216);
+});
+
+test("locate and playlist changes cancel a pending scrollbar seek", () => {
   const h = harness();
   h.flush();
   h.scroll.seek(38625);
-  h.flush();
-  assert.equal(h.scroll.start, 598);
-  assert.equal(h.calls.at(-1).params.offset, 38625);
+  h.scroll.locate(20);
+  h.frame();
+  assert.equal(h.calls.at(-1).params.offset, 1160);
+  h.scroll.seek(38625);
+  h.update({ playlistId: "2" });
+  h.frame();
+  assert.equal(h.calls.at(-1).params.offset, 0);
 });
 
 test("a pending reset waits for the list to replace its loading skeleton", () => {

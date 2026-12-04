@@ -420,12 +420,15 @@ function SongList() {
     store.currentDevice.value,
     state.selectedPlaylistId,
     state.playlists,
-    store.visibleSongs.value,
+    store.visibleSongs.value.length,
     state.songsLoading,
     state.songsError,
     state.songsLoadingMore,
+    state.songsSeeking,
     state.songsMoreError,
+    state.songsEarlierError,
     state.songsHasMore,
+    state.songsFirstOffset,
     state.songsTotal,
     state.songSearch,
     state.playlistProgress,
@@ -441,18 +444,26 @@ function SongList() {
   const [listHeight, setListHeight] = useState(0);
   const [footerHeight, setFooterHeight] = useState(0);
   const scrollTop = useMemo(() => ref(0), []);
+  const localTop = useRef(0);
   useEffect(() => {
+    localTop.current = 0;
     scrollTop.value = 0;
   }, [state.selectedPlaylistId, state.songSearch]);
+  const web = String(SystemInfo.platform).toLowerCase() === "web";
+  const songs = store.visibleSongs.value;
+  const viewport = listHeight || height;
   const {
     start,
     onScroll,
     locate: scrollToSong,
     seek: scrollToOffset,
+    jump: jumpToOffset,
+    cancelSeek: cancelScrollPreview,
   } = useSongListScroll({
     rowHeight,
     playlistId: state.selectedPlaylistId,
     search: state.songSearch,
+    web,
     ready:
       !!state.selectedPlaylistId &&
       !state.loading &&
@@ -467,14 +478,67 @@ function SongList() {
     setSongAction(null);
     navigation.selectOpen = false;
   };
-  const songs = store.visibleSongs.value;
-  const web = String(SystemInfo.platform).toLowerCase() === "web";
-  const contentHeight = songs.length * rowHeight + footerHeight;
+  const firstOffset = state.songsFirstOffset;
+  const total = state.songsPaged ? state.songsTotal : null;
+  const contentHeight =
+    (total ?? firstOffset + songs.length) * rowHeight + footerHeight;
   const hasScrollbar = listHeight > 8 && contentHeight > listHeight;
-  // Web lays out loaded rows ahead of scrolling and skips offscreen painting.
-  // Native keeps the fixed window updated by its scroll events.
-  const first = web ? 0 : Math.min(start, Math.max(0, songs.length - 30));
-  const end = web ? songs.length : Math.min(songs.length, first + 30);
+  const visibleRows = Math.ceil(viewport / rowHeight) + 1;
+  const windowRows = visibleRows + 10;
+  const first = web ? 0 : Math.min(start, Math.max(0, songs.length - windowRows));
+  const end = web ? songs.length : Math.min(songs.length, first + windowRows);
+  const localMax = (count: number) =>
+    Math.max(0, count * rowHeight + footerHeight - viewport);
+  const setScrollOffset = (top: number) => {
+    localTop.current = top;
+    scrollTop.value = state.songsFirstOffset * rowHeight + top;
+    jumpToOffset(top);
+  };
+  const previewSeek = (top: number) => {
+    const relative = top - firstOffset * rowHeight;
+    if (relative >= 0 && relative < songs.length * rowHeight + footerHeight) {
+      scrollToOffset(Math.min(relative, localMax(songs.length)));
+    } else {
+      cancelScrollPreview();
+    }
+  };
+  async function commitSeek(top: number) {
+    cancelScrollPreview();
+    const target = Math.min(
+      Math.max(0, (total ?? songs.length) - 1),
+      Math.floor(top / rowHeight),
+    );
+    try {
+      const local = total === null ? target : await store.seekSongIndex(target);
+      if (local === null) return;
+      const withinRow = top - target * rowHeight;
+      setScrollOffset(
+        Math.min(
+          localMax(store.visibleSongs.value.length),
+          local * rowHeight + withinRow,
+        ),
+      );
+    } catch (error) {
+      store.notify(messageOf(error), "error");
+    }
+  }
+  async function browseSongPage(earlier: boolean, retry = false) {
+    if (state.songsLoadingMore || state.songsSeeking) return;
+    const playlist = state.selectedPlaylistId;
+    const keyword = state.songSearch;
+    const previousOffset = state.songsFirstOffset;
+    const loadPage = earlier ? store.loadEarlierSongs : store.loadMoreSongs;
+    const shift = await loadPage(retry);
+    if (
+      state.selectedPlaylistId === playlist &&
+      state.songSearch === keyword &&
+      shift !== 0 &&
+      previousOffset - state.songsFirstOffset === shift &&
+      !state.songsSeeking
+    ) {
+      setScrollOffset(Math.max(0, localTop.current + shift * rowHeight));
+    }
+  }
   const isVirtualPlaylist = !!state.playlists.find(
     (p) => String(p.id) === state.selectedPlaylistId,
   )?.is_virtual;
@@ -523,7 +587,7 @@ function SongList() {
           <SongListRow
             key={song.id}
             song={song}
-            index={first + index}
+            index={firstOffset + first + index}
             rowHeight={rowHeight}
             selected={currentSongId === song.id}
             playbackEnabled={playbackEnabled}
@@ -537,6 +601,7 @@ function SongList() {
     [
       songs,
       first,
+      firstOffset,
       end,
       rowHeight,
       currentSongId,
@@ -783,20 +848,24 @@ function SongList() {
                 aria-busy={web && state.playerBusy ? true : undefined}
                 scroll-y
                 bindscroll={(event: any) => {
-                  const top = Number(event.detail.scrollTop || 0);
-                  scrollTop.value = top;
+                  const top = Math.max(0, Number(event.detail.scrollTop || 0));
+                  const upward = top < localTop.current;
+                  localTop.current = top;
+                  scrollTop.value = firstOffset * rowHeight + top;
                   if (!web) onScroll(top);
-                  if (top + height >= songs.length * rowHeight - rowHeight * 10)
-                    void store.loadMoreSongs();
+                  if (upward && firstOffset > 0 && top < rowHeight * 5)
+                    void browseSongPage(true);
+                  if (top + viewport >= songs.length * rowHeight - rowHeight * 10)
+                    void browseSongPage(false);
                 }}
               >
-                {!web && (
+                {first > 0 && (
                   <view
                     style={{ height: `${first * rowHeight}px`, flexShrink: 0 }}
                   />
                 )}
                 {rows}
-                {!web && (
+                {end < songs.length && (
                   <view
                     style={{
                       height: `${(songs.length - end) * rowHeight}px`,
@@ -810,28 +879,30 @@ function SongList() {
                   bindlayoutchange={(event) => setFooterHeight(event.detail.height)}
                 >
                   <text className="muted">
-                    {state.songsHasMore
+                    {state.songsSeeking
+                      ? "正在定位…"
+                      : state.songsHasMore || firstOffset > 0
                       ? `已加载 ${state.songs.length} 首${state.songsTotal !== null && !isVirtualPlaylist ? ` / 共 ${state.songsTotal} 首` : ""}`
                       : state.songSearch.trim()
                         ? `找到 ${songs.length} 首`
                         : `已全部加载，共 ${songs.length} 首`}
                   </text>
-                  {!!state.songsMoreError && (
+                  {!!(state.songsMoreError || state.songsEarlierError) && (
                     <text className="songs-page-error" text-maxline="3">
-                      加载失败：{state.songsMoreError}
+                      加载失败：{state.songsEarlierError || state.songsMoreError}
                     </text>
                   )}
-                  {state.songsHasMore && (
+                  {(state.songsHasMore || !!state.songsEarlierError) && (
                     <SlButton
                       label={
                         state.songsLoadingMore
                           ? "正在加载…"
-                          : state.songsMoreError
+                          : state.songsMoreError || state.songsEarlierError
                             ? "重试加载"
                             : "加载更多"
                       }
-                      disabled={state.songsLoadingMore}
-                      onClick={() => run(() => store.loadMoreSongs(true))}
+                      disabled={state.songsLoadingMore || state.songsSeeking}
+                      onClick={() => run(() => browseSongPage(!!state.songsEarlierError, true))}
                     />
                   )}
                 </view>
@@ -846,7 +917,13 @@ function SongList() {
                   contentHeight={contentHeight}
                   scrollTop={scrollTop}
                   web={web}
-                  onSeek={scrollToOffset}
+                  onSeekStart={() => {
+                    cancelScrollPreview();
+                    store.cancelSongSeek();
+                  }}
+                  onSeekCancel={cancelScrollPreview}
+                  onSeek={previewSeek}
+                  onCommit={commitSeek}
                 />
               )}
             </view>
