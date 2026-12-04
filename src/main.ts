@@ -309,8 +309,9 @@ async function onInit(): Promise<void> {
   }, 100);
 
   // Miot 后台接管对讲模式；普通语音消息仍交给 VoiceDispatcher。
-  remoteCallerIntercom = new RemoteCallerIntercom((accountId, deviceId, text) =>
-    minaService.textToSpeech(accountId, deviceId, text),
+  remoteCallerIntercom = new RemoteCallerIntercom(
+    (accountId, deviceId, text) => minaService.textToSpeech(accountId, deviceId, text),
+    () => configManager.getVoiceCommands(),
   );
   conversationMonitor.registerCallback('voice_engine', async (msg) => {
     if (await remoteCallerIntercom.handle(msg)) return;

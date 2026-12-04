@@ -10,6 +10,11 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Verify both saving and routing intercom commands
+
+- The voice-command endpoint at `340aca2` saved and returned custom phrases, while intercom only recognized the built-in phrases. Read enabled aliases before dispatching to the ordinary voice engine and preserve the built-in phrases.
+- The regression saves two aliases through the real settings handler and feeds recognized text to the intercom handler. It checks entry, exit, ordinary command routing after exit, and disabling the aliases. Audible playback on a physical speaker was not tested. Seen 1× (2026-12-04).
+
 ### Check actual list positions throughout a long playlist drag
 
 - Scope is the [drag lag reported on songloft-org/songloft#608](https://github.com/songloft-org/songloft/issues/608#issuecomment-7402558549), with MIoT baseline `68eb3b6` and host `8484153`. A single drag on a 1,000-song fixture in Docker Chromium 121 wrote 13 implicit resets. Web Core's `scrollTo` resets the position before applying the offset when it receives `index: 0`.

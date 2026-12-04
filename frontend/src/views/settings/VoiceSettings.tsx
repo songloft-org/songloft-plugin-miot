@@ -1362,7 +1362,9 @@ export default function VoiceSettings(props: any) {
                       <SlSwitch
                         modelValue={command.enabled !== false}
                         disabled={vm.commandSaving}
-                        ariaLabel={`启用${vm.commandLabels[command.type] || command.type}`}
+                        ariaLabel={vm.isIntercomCommand(command)
+                          ? `启用${vm.commandLabels[command.type]}的自定义口令`
+                          : `启用${vm.commandLabels[command.type] || command.type}`}
                         onUpdateModelValue={($event: any) => {
                           vm.setCommandEnabled(index, $event);
                         }}

@@ -1,4 +1,5 @@
-import type { ConversationMessage } from '../types';
+import type { ConversationMessage, VoiceCommand } from '../types';
+import { INTERCOM_ENTER, INTERCOM_ENTER_WORD, INTERCOM_EXIT, INTERCOM_EXIT_WORD, isIntercomCommandType } from '../voicecmd/defaults';
 import { conversationQuery } from './query';
 
 const CALLER_ENTRY = 'remote-caller';
@@ -29,15 +30,36 @@ function sessionKey(accountId: string, deviceId: string): string {
 export class RemoteCallerIntercom {
   private sessions = new Map<string, IntercomSession>();
 
-  constructor(private speak: (accountId: string, deviceId: string, text: string) => Promise<unknown>) {}
+  constructor(
+    private speak: (accountId: string, deviceId: string, text: string) => Promise<unknown>,
+    private loadCommands: () => Promise<VoiceCommand[]>,
+  ) {}
 
   async handle(message: ConversationMessage): Promise<boolean> {
     const text = conversationQuery(message);
     const command = normalizeCommand(text);
     const key = sessionKey(message.account_id, message.device_id);
+    let enter = command === INTERCOM_ENTER_WORD;
+    let exit = command === INTERCOM_EXIT_WORD;
+    if (command && !enter && !exit) {
+      try {
+        const aliases = (await this.loadCommands()).filter(item =>
+          isIntercomCommandType(item.type) && item.enabled &&
+          Array.isArray(item.keywords) &&
+          item.keywords.some(word => typeof word === 'string' && normalizeCommand(word) === command));
+        enter = aliases.some(item => item.type === INTERCOM_ENTER);
+        exit = aliases.some(item => item.type === INTERCOM_EXIT);
+      } catch (error) {
+        songloft.log.warn('[RemoteCallerIntercom] loading voice commands failed: ' + String(error));
+      }
+    }
     const session = this.sessions.get(key);
 
-    if (command === '发信息') {
+    if (exit && session) {
+      await this.exit(key, session, 'voice');
+      return true;
+    }
+    if (enter) {
       if (!session) {
         const next: IntercomSession = {
           accountId: message.account_id,
@@ -55,10 +77,7 @@ export class RemoteCallerIntercom {
       return true;
     }
 
-    if (command === '退出对讲') {
-      if (session) await this.exit(key, session, 'voice');
-      return true;
-    }
+    if (command === INTERCOM_EXIT_WORD) return true;
 
     if (!session) return false;
 

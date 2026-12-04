@@ -1,5 +1,14 @@
 import type { VoiceCommand } from '../types';
 
+export const INTERCOM_ENTER = 'remote_caller_intercom_enter';
+export const INTERCOM_EXIT = 'remote_caller_intercom_exit';
+export const INTERCOM_ENTER_WORD = '发信息';
+export const INTERCOM_EXIT_WORD = '退出对讲';
+
+export function isIntercomCommandType(type: string): boolean {
+  return type === INTERCOM_ENTER || type === INTERCOM_EXIT;
+}
+
 export function getDefaultVoiceCommands(): VoiceCommand[] {
   return [
     { type: 'play_playlist', keywords: ['播放歌单', '放歌单', '播放列表'], enabled: true },
@@ -23,7 +32,7 @@ export function getDefaultVoiceCommands(): VoiceCommand[] {
     { type: 'sleep_timer', keywords: ['分钟后停止播放', '分钟后暂停播放', '分钟后停止', '分钟后关闭', '小时后停止播放', '小时后停止', '小时后关闭', '首歌后停止播放', '首歌后停止', '首后停止播放', '首后停止', '首歌后暂停', '首后关闭'], enabled: true },
     { type: 'cancel_sleep_timer', keywords: ['取消定时', '取消倒计时', '取消睡眠定时', '取消定时停止'], enabled: true },
     { type: 'query_sleep_timer', keywords: ['还有多久停', '定时还剩', '倒计时还剩', '还剩多久'], enabled: true },
-    { type: 'remote_caller_intercom_enter', keywords: ['发信息'], enabled: false },
-    { type: 'remote_caller_intercom_exit', keywords: ['退出对讲'], enabled: false },
+    { type: INTERCOM_ENTER, keywords: [INTERCOM_ENTER_WORD], enabled: false },
+    { type: INTERCOM_EXIT, keywords: [INTERCOM_EXIT_WORD], enabled: false },
   ];
 }

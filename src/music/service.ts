@@ -27,7 +27,7 @@ import type { SongLocation } from '../indexing/manager';
 import type { MemoryRecord } from '../memory';
 import type { OnlineSearchResult } from '../voicecmd/online_searcher';
 import type { ConversationMessage, VoiceCommand, PlayMode, AIAnalysisResult, SearchPriority } from '../types';
-import { getDefaultVoiceCommands } from '../voicecmd/defaults';
+import { getDefaultVoiceCommands, isIntercomCommandType } from '../voicecmd/defaults';
 import { conversationQuery, traceConversation } from '../conversation/query';
 export { getDefaultVoiceCommands } from '../voicecmd/defaults';
 
@@ -793,7 +793,7 @@ export class MusicCommandService {
     }
 
     const enabledCommands = commands
-      .filter(cmd => cmd.enabled)
+      .filter(cmd => cmd.enabled && !isIntercomCommandType(cmd.type))
       .map(cmd => ({
         cmd,
         priority: COMMAND_PRIORITY[cmd.type] ?? 99,
