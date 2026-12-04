@@ -10,6 +10,13 @@
 
 ## 条目
 
+### 插件首屏出现后仍要验证后台 Worker 和业务请求
+
+- 范围为 [songloft-org/songloft-plugin-miot#158](https://github.com/songloft-org/songloft-plugin-miot/issues/158)。MIoT v2026.12.3.0（`710e08e`）在 Songloft v2.13.14（`a58fe65`）的 HTML 回退页上，用 Linux x86_64 的 WPE WebKit 15.4（Playwright 1.20.2，revision 1616）复现截图中的歌单占位。插件外壳已渲染，浏览器未发出歌单请求。
+- 正式版服务端的 Web Core 后台分块有八处该引擎无法解析的类静态初始化块。仅把这八处改成静态字段后，同一插件包和后端的歌单及歌曲列表请求均返回 200，占位消失。Lynx `b551a669` 含此兼容修复。[原修复](https://github.com/songloft-org/songloft-player-lynx/commit/b551a669d312d7a1b158064bc1e2ab6fa9bf38f8)
+- 验证回退页时核对服务端实际提供的 Web Core、歌单请求和选择器交互。以 v2.13.14 后端加载 `dbe9b219` 的完整 CI Web Core 产物，WPE 上歌单及歌曲列表返回 200，歌单选择器可打开。iOS 15.4.1 真机待复测。Docker Chrome 启动对照超时。[开发版 CI](https://github.com/songloft-org/songloft/actions/runs/47119803832)
+- Seen 1× (2026-12-04)。
+
 ### 嵌入式 Lynx 的纵向拖动要使用插件视图坐标
 
 - 范围为 MIoT 歌单，发布版 v2026.12.2.3（`f997b5f`）在测试歌单溢出时缺少可拖动滚动条。迁移到 Lynx 的提交 `68b915e` 移除了原控件。见 [songloft-org/songloft#608](https://github.com/songloft-org/songloft/issues/608)。

@@ -10,6 +10,13 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Verify the background worker and API requests after the plugin first renders
+
+- Scope is [songloft-org/songloft-plugin-miot#158](https://github.com/songloft-org/songloft-plugin-miot/issues/158). The HTML fallback for MIoT v2026.12.3.0 (`710e08e`) on Songloft v2.13.14 (`a58fe65`) reproduced the playlist skeleton from the report in WPE WebKit 15.4 on Linux x86_64 (Playwright 1.20.2, revision 1616). The plugin shell rendered, and the browser made no playlist request.
+- The released server's Web Core background chunk contains eight class static initialization blocks that this engine cannot parse. Replacing those eight blocks with static fields made the playlist and song-list requests return 200 and cleared the skeleton with the same plugin package and backend. Lynx `b551a669` contains this compatibility fix. [Original fix](https://github.com/songloft-org/songloft-player-lynx/commit/b551a669d312d7a1b158064bc1e2ab6fa9bf38f8)
+- Verify the Web Core assets actually served by the backend, the playlist request, and the picker interaction in the HTML fallback. With the complete Web Core artifact from CI for `dbe9b219` served by the v2.13.14 backend, WPE received HTTP 200 for the playlist and song lists and opened the playlist picker. Retesting on an iOS 15.4.1 device is pending. The Docker Chrome startup comparison timed out. [Development build CI](https://github.com/songloft-org/songloft/actions/runs/47119803832)
+- Seen 1× (2026-12-04).
+
 ### Use plugin-view coordinates for vertical drags in embedded Lynx
 
 - In MIoT v2026.12.2.3 (`f997b5f`), the overflowing playlist fixture had lost its draggable scrollbar. Commit `68b915e` removed the old control during the Lynx migration. See [songloft-org/songloft#608](https://github.com/songloft-org/songloft/issues/608).
