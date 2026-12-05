@@ -1756,3 +1756,65 @@ test('positive transition offset is not applied again after audio has already en
     assert.equal(h.timers.size, 0);
   });
 });
+
+test('设备回拨到本流开头时立即推进下一首，并只消费一次迟到的下一首口令', async () => {
+  await withClock(async () => {
+    const p = player(async () => playing(240), { duration: 240 });
+    p.manager.playStartTimeMs = Date.now() - 40000;
+
+    assert.equal(p.manager.canCalibrateAutoNextTimer(7.4), false);
+    assert.equal(p.manager.isDeviceRestartedStream(7.4), true);
+    assert.equal(p.manager.handleDeviceRestartAsNext(7.4), true);
+    assert.equal(p.finished(), 1);
+    assert.equal(p.manager.handleDeviceRestartAsNext(7.4), false, '同一轮回拨只能推进一次');
+
+    await flush();
+    assert.equal(p.manager.consumeVoiceRestartAdvance(), true);
+    assert.equal(p.manager.consumeVoiceRestartAdvance(), false);
+    p.manager.cleanup();
+  });
+});
+
+test('起播缓冲和中途落后都不算设备回拨', async () => {
+  await withClock(async () => {
+    const early = player(async () => playing(240), { duration: 240 });
+    early.manager.playStartTimeMs = Date.now() - 8000;
+    assert.equal(early.manager.isDeviceRestartedStream(1.5), false);
+    early.manager.cleanup();
+
+    const midway = player(async () => playing(240), { duration: 240 });
+    midway.manager.playStartTimeMs = Date.now() - 40000;
+    assert.equal(midway.manager.isDeviceRestartedStream(25), false);
+    midway.manager.cleanup();
+  });
+});
+
+test('seek 流的回拨以本次流起点为基准', async () => {
+  await withClock(async () => {
+    const p = player(async () => playing(240), { duration: 240, seek: 60, speed: 2 });
+    // 起播锚点含 60s seek，另外已按 2 倍速播了 30 墙钟秒（曲内 60s）。
+    p.manager.playStartTimeMs = Date.now() - 60000;
+    assert.equal(p.manager.isDeviceRestartedStream(64), true);
+    assert.equal(p.manager.isDeviceRestartedStream(90), false);
+    p.manager.cleanup();
+  });
+});
+
+test('自动切歌期间不把设备回拨当成下一首重播', async () => {
+  await withClock(async () => {
+    const p = player(async () => playing(240), { duration: 240 });
+    p.manager.playStartTimeMs = Date.now() - 40000;
+    const gate = deferred();
+    p.manager.advanceToNextInternal = async () => { await gate.promise; };
+
+    const advancing = p.manager.advanceToNext();
+    assert.equal(p.manager.isAdvancingToNext(), true);
+    assert.equal(p.manager.handleDeviceRestartAsNext(7.4), false);
+    assert.equal(p.finished(), 0);
+
+    gate.resolve();
+    await advancing;
+    assert.equal(p.manager.isAdvancingToNext(), false);
+    p.manager.cleanup();
+  });
+});

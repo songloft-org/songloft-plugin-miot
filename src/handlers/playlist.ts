@@ -149,6 +149,9 @@ function syncManagerFromDeviceState(
   // 恢复协调器拥有挂起期间的播放控制权。单次状态、保存锚点及 UI 外推都不能证明已续播，
   // resetAutoNextTimer 会递增版本并取消旧恢复任务；确认进度后由协调器统一重建定时器（#481）。
   if (manager.isHourlyResumePending() || manager.isVoiceSuspended()) return;
+  // 自动切歌期间 currentIndex 已经换成下一首，但起播锚点还属于上一首。
+  // 此时设备回传的开头进度既不能推进队列，也不能回拨刚重建的定时器。
+  if (manager.isAdvancingToNext?.()) return;
 
   // 小爱在 URL/MUSIC 播放模式下会偶发把正常播放的流上报成 paused/stopped。
   // 读状态接口不能因此清掉本地自动切歌定时器；只有设备确认在播放时才用它校准恢复。
@@ -166,6 +169,15 @@ function syncManagerFromDeviceState(
     // 歌曲接近结束后设备可能重拉同一首并上报小进度，此时不能回拨定时器，
     // 否则自动下一首会被无限推迟。
     const localPosition = manager.getPosition();
+    // 语音「下一首」会先让音箱把当前流从头重拉，云端记录却晚十几秒才到。
+    // 这种情况下直接推进队列，别再把回拨进度当成正常校准、把自动切歌推后。
+    if (
+      deviceReportsProgress &&
+      manager.matchDeviceStream({ status: 1, duration: deviceStreamDuration }) === 'ours' &&
+      manager.handleDeviceRestartAsNext?.(devicePosition)
+    ) {
+      return;
+    }
     if (
       deviceReportsProgress &&
       deviceProgressAdvanced &&

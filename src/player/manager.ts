@@ -121,6 +121,22 @@ const LOOP_DETECT_MIN_ADVANCE_SEC = 10;
 const LOOP_DETECT_RESET_THRESHOLD_SEC = 3;
 
 /**
+ * 语音控制造成的「同流回拨」判据。
+ *
+ * 用户说「下一首」后，音箱可能先把当前 URL 从头重拉一遍，而云端对话记录要十几秒后才可见。
+ * 若把回拨后的 7~10 秒当成正常进度，定时器会被推后，用户先听到整首重播，再等口令姗姗来迟。
+ * 这里在「本地已播较久 + 设备回到本次流的开头附近 + 流身份仍是本插件」时直接推进下一首。
+ */
+/** 本地至少播了这么久才认回拨是重播，避免把起播缓冲误判成下一首。 */
+const RESTART_ADVANCE_MIN_LOCAL_SEC = 25;
+/** 设备位置距本次流起点的容差；seek 流用 streamSeekOffsetSec 作基准。 */
+const RESTART_ADVANCE_WINDOW_SEC = 12;
+/** 本地位置与设备回拨位置至少差这么多，才算明显回拨。 */
+const RESTART_ADVANCE_MIN_GAP_SEC = 20;
+/** 自动推进后，消费迟到的「下一首」口令的有效期。 */
+const RESTART_ADVANCE_CONSUME_MS = 30000;
+
+/**
  * duration>0 正常路径的「尾部设备进度校验」参数（songloft-org/songloft#481）。
  *
  * 自动切歌是纯 wall-clock 定时器（startCheckTimer），时长写死为元数据
@@ -450,6 +466,11 @@ export class PlaylistManager {
   private pendingNextIndex: number = -1;
   private voiceSuspendedPosition = 0;
   private voiceSuspendedAt: number = 0; // suspendForVoiceInteraction 首次调用时间戳
+  // 设备回拨触发自动下一首后，迟到的云端「下一首」口令要被吃掉，否则会连跳两首。
+  private voiceRestartAdvanceAt = 0;
+  private voiceRestartAdvancePending = false;
+  /** 自动切歌进行中：currentIndex 已换歌但起播锚点还是上一首，不能被回拨检测误伤。 */
+  private advanceInProgress = false;
   private tempPlaylistName: string = ''; // 临时歌单名称（如"歌手: 周杰伦"），playlistId < 0 时有效
   private readonly tempId: number; // 该 manager 的固定临时歌单 ID（构造时分配，生命周期内复用）
   private tempArtistQuery: string = ''; // 临时歌手歌单的原始搜索词，用于持久化和恢复
@@ -1142,11 +1163,58 @@ export class PlaylistManager {
     }
 
     // 播放一段时间后设备又回到开头，通常表示音箱在重拉同一首，不应用它重置自动切歌。
-    if (elapsedSec > 15 && devicePositionSec < 3) {
+    // 采样可能在回拨后已经走了几秒，不能只认 <3s；凡明显落后且落在流开头窗口内都拒绝。
+    if (elapsedSec > 15 && devicePositionSec <= this.streamSeekOffsetSec + RESTART_ADVANCE_WINDOW_SEC * this.playbackSpeed) {
       return false;
     }
 
     return true;
+  }
+
+  /**
+   * 设备是否把本插件正在推的同一条流从头重拉了。
+   *
+   * @param devicePositionSec 曲内绝对位置（seek/倍速已在调用方换算好）
+   */
+  isDeviceRestartedStream(devicePositionSec: number): boolean {
+    const song = this.getCurrentSong();
+    if (this.state !== 'playing' || !song || song.duration <= 0 || this.playStartTimeMs <= 0) return false;
+    if (this.isVoiceSuspended() || this.hourlyResumeTask?.waiting || this.externalPlayback) return false;
+    if (!Number.isFinite(devicePositionSec) || devicePositionSec < 0) return false;
+
+    const localPosition = this.getPosition();
+    const window = RESTART_ADVANCE_WINDOW_SEC * this.playbackSpeed;
+    return localPosition >= RESTART_ADVANCE_MIN_LOCAL_SEC &&
+      devicePositionSec <= this.streamSeekOffsetSec + window &&
+      localPosition - devicePositionSec >= RESTART_ADVANCE_MIN_GAP_SEC;
+  }
+
+  /** 自动切歌是否正在进行；设备状态同步在切歌完成前不能做任何进度校准或回拨推进。 */
+  isAdvancingToNext(): boolean {
+    return this.advanceInProgress;
+  }
+
+  /**
+   * 把设备重拉当前流当成「下一首」处理，避免用户先听整首重播。
+   * @returns 是否真的触发了自动推进；调用方据此跳过本次定时器校准。
+   */
+  handleDeviceRestartAsNext(devicePositionSec: number): boolean {
+    if (this.advanceInProgress || !this.isDeviceRestartedStream(devicePositionSec) || this.voiceRestartAdvancePending) return false;
+    this.voiceRestartAdvancePending = true;
+    this.voiceRestartAdvanceAt = Date.now();
+    songloft.log.info(`[PlaylistManager] Device replayed our stream from start (device=${devicePositionSec.toFixed(1)}s local=${this.getPosition().toFixed(1)}s), advancing to next`);
+    void this.onSongFinished(true).finally(() => {
+      this.voiceRestartAdvancePending = false;
+    });
+    return true;
+  }
+
+  /** 迟到的云端「下一首」口令只消费一次；非下一首命令不要调用。 */
+  consumeVoiceRestartAdvance(): boolean {
+    if (this.voiceRestartAdvanceAt <= 0) return false;
+    const recent = Date.now() - this.voiceRestartAdvanceAt <= RESTART_ADVANCE_CONSUME_MS;
+    this.voiceRestartAdvanceAt = 0;
+    return recent;
   }
 
   /**
@@ -3727,8 +3795,13 @@ export class PlaylistManager {
    * 切到下一首并播放（自动续播核心）。playCurrent 会把新歌下发给全部目标设备。
    */
   private async advanceToNext({ deviceReplaying = false, afterLandingFailure = false } = {}): Promise<void> {
-    if (this.externalPlayback) return;
-    return this.trackPlayback(() => this.advanceToNextInternal(deviceReplaying, afterLandingFailure));
+    if (this.externalPlayback || this.advanceInProgress) return;
+    this.advanceInProgress = true;
+    try {
+      await this.trackPlayback(() => this.advanceToNextInternal(deviceReplaying, afterLandingFailure));
+    } finally {
+      this.advanceInProgress = false;
+    }
   }
 
   /** 收尾可向设备下发停止。新播放会作废尚未下发的停止和旧状态写入。 */
