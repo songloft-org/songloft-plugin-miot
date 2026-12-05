@@ -15,6 +15,12 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 - The voice-command endpoint at `340aca2` saved and returned custom phrases, while intercom only recognized the built-in phrases. Read enabled aliases before dispatching to the ordinary voice engine and preserve the built-in phrases.
 - The regression saves two aliases through the real settings handler and feeds recognized text to the intercom handler. It checks entry, exit, ordinary command routing after exit, and disabling the aliases. Audible playback on a physical speaker was not tested. Seen 1× (2026-12-04).
 
+### Verify scrollbar dragging with a long playlist that has covers
+
+- After the [Windows Flutter report in songloft-org/songloft#608](https://github.com/songloft-org/songloft/issues/608#issuecomment-7430833817), a 100-track fixture with covers reproduced image requests at intermediate positions during a drag in Chromium 121 with MIoT `2ac47ca`. A fixture without covers can verify scroll position alone.
+- While the scrollbar is held, show the target rows first and defer image requests for newly visible tracks. Keep displayed covers and load covers for tracks still visible on release. The regression checks actual scrolling, requests, image decoding after release outside the track, a missing cover, and image retry.
+- The local candidate passed the before-and-after browser check on Linux x86_64 / Node 22.17.1 / Docker Chromium 121. The Windows 10 Flutter WebView2 and the reporter's library remain to be checked. Seen 1× (2026-12-05).
+
 ### Check actual list positions throughout a long playlist drag
 
 - Scope is the [drag lag reported on songloft-org/songloft#608](https://github.com/songloft-org/songloft/issues/608#issuecomment-7402558549), with MIoT baseline `68eb3b6` and host `8484153`. A single drag on a 1,000-song fixture in Docker Chromium 121 wrote 13 implicit resets. Web Core's `scrollTo` resets the position before applying the offset when it receives `index: 0`.

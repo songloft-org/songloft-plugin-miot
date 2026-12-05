@@ -8,7 +8,7 @@ import {
   useState,
 } from "@lynx-js/react";
 import { getTheme, onPush, onThemeChange } from "@songloft/lynx-plugin-sdk";
-import { ref, watch } from "@vue/reactivity";
+import { ref, watch, type Ref } from "@vue/reactivity";
 import { CompactSettingsContext, themeColors } from "./ui/theme";
 import { useObserved, useObservedFields, classes } from "./page-state";
 import {
@@ -296,6 +296,27 @@ function SongListHeader({ hasScrollbar = false }: { hasScrollbar?: boolean }) {
 }
 type SongAction = { song: Song; playlistId: string };
 
+function SongListCover({
+  song,
+  dragging,
+}: {
+  song: Song;
+  dragging: Ref<boolean>;
+}) {
+  // Already mounted covers stay in place while newly exposed rows wait.
+  const [started, setStarted] = useState(!dragging.value);
+  useObservedFields(() => [!started && dragging.value]);
+  const paused = dragging.value;
+  useEffect(() => {
+    if (!paused) setStarted(true);
+  }, [paused]);
+  return started || !paused ? (
+    <Cover song={song} />
+  ) : (
+    <view className="cover-frame song-cover" />
+  );
+}
+
 const SongListRow = memo(function SongListRow({
   song,
   index,
@@ -307,6 +328,7 @@ const SongListRow = memo(function SongListRow({
   setSongAction,
   web,
   narrow,
+  dragging,
 }: {
   song: Song;
   index: number;
@@ -318,6 +340,7 @@ const SongListRow = memo(function SongListRow({
   setSongAction: (action: SongAction) => void;
   web: boolean;
   narrow: boolean;
+  dragging: Ref<boolean>;
 }) {
   const [coverVisible, setCoverVisible] = useState(false);
   const hasCover = !!song.cover_url?.trim();
@@ -341,12 +364,14 @@ const SongListRow = memo(function SongListRow({
       >
         {/* Native Lynx can still paint flattened text hidden by responsive CSS. */}
         {!narrow && <text className="song-index">{index + 1}</text>}
-        {!web || coverVisible ? (
-          <Cover song={song} />
-        ) : (
+        {!hasCover ? (
           <view className="cover-frame song-cover">
-            {!hasCover && <CoverPlaceholder />}
+            <CoverPlaceholder />
           </view>
+        ) : !web || coverVisible ? (
+          <SongListCover song={song} dragging={dragging} />
+        ) : (
+          <view className="cover-frame song-cover" />
         )}
         <view className="song-copy" event-through>
           <text className="song-title" text-maxline="1">
@@ -444,6 +469,7 @@ function SongList() {
   const [listHeight, setListHeight] = useState(0);
   const [footerHeight, setFooterHeight] = useState(0);
   const scrollTop = useMemo(() => ref(0), []);
+  const scrollbarDragging = useMemo(() => ref(false), []);
   const localTop = useRef(0);
   useEffect(() => {
     localTop.current = 0;
@@ -596,6 +622,7 @@ function SongList() {
             setSongAction={setSongAction}
             web={web}
             narrow={narrow}
+            dragging={scrollbarDragging}
           />
         )),
     [
@@ -608,6 +635,7 @@ function SongList() {
       playbackEnabled,
       playlistId,
       isVirtualPlaylist,
+      scrollbarDragging,
       setSongAction,
       web,
       narrow,
@@ -916,6 +944,7 @@ function SongList() {
                   viewportHeight={listHeight}
                   contentHeight={contentHeight}
                   scrollTop={scrollTop}
+                  dragging={scrollbarDragging}
                   web={web}
                   onSeekStart={() => {
                     cancelScrollPreview();

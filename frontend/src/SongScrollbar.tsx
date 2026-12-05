@@ -13,6 +13,7 @@ export function SongScrollbar({
   viewportHeight,
   contentHeight,
   scrollTop,
+  dragging,
   web,
   onSeekStart,
   onSeekCancel,
@@ -22,6 +23,7 @@ export function SongScrollbar({
   viewportHeight: number;
   contentHeight: number;
   scrollTop: Ref<number>;
+  dragging: Ref<boolean>;
   web: boolean;
   onSeekStart: () => void;
   onSeekCancel: () => void;
@@ -29,7 +31,7 @@ export function SongScrollbar({
   onCommit: (top: number) => Promise<void>;
 }) {
   const dragTop = useMemo(() => ref<number | null>(null), []);
-  useObservedFields(() => [scrollTop.value, dragTop.value]);
+  useObservedFields(() => [dragTop.value ?? scrollTop.value]);
   const trackHeight = viewportHeight - 2 * scrollbarInset;
   const maxScroll = contentHeight - viewportHeight;
   const thumbHeight = Math.min(
@@ -52,7 +54,13 @@ export function SongScrollbar({
         async (startY) => {
           // Hold the drag range steady if reaching the end appends another page.
           const { thumbHeight, thumbTop, maxScroll } = geometry.current;
-          const bounds = await measureVerticalTrack(trackId, web);
+          const generation = dragGeneration.current;
+          const bounds = await measureVerticalTrack(trackId, web).catch(
+            (error) => {
+              if (generation === dragGeneration.current) dragging.value = false;
+              throw error;
+            },
+          );
           const grab = startY - bounds.top - thumbTop;
           return {
             ...bounds,
@@ -71,7 +79,10 @@ export function SongScrollbar({
         (target) => {
           const generation = dragGeneration.current;
           void actions.current.onCommit(target).finally(() => {
-            if (generation === dragGeneration.current) dragTop.value = null;
+            if (generation === dragGeneration.current) {
+              dragTop.value = null;
+              dragging.value = false;
+            }
           });
         },
         (y, { top, height, grabOffset, thumbHeight, maxScroll }) => {
@@ -80,19 +91,23 @@ export function SongScrollbar({
           return Math.round(Math.max(0, Math.min(1, fraction)) * maxScroll);
         },
       ),
-    [web],
+    [dragging, web],
   );
   useEffect(() => () => {
     dragGeneration.current++;
     drag.cancel();
-  }, [drag]);
+    dragging.value = false;
+  }, [drag, dragging]);
 
   const start = (event: any) => {
+    const y = verticalPointerY(event, web);
+    if (!Number.isFinite(y)) return;
     dragGeneration.current++;
     lastTarget.current = undefined;
     dragTop.value = null;
+    dragging.value = true;
     onSeekStart();
-    drag.start(verticalPointerY(event, web));
+    drag.start(y);
   };
   const move = (event: any) => drag.move(verticalPointerY(event, web));
   const end = (event: any) => drag.end(verticalPointerY(event, web));
@@ -112,6 +127,7 @@ export function SongScrollbar({
         dragGeneration.current++;
         drag.cancel();
         dragTop.value = null;
+        dragging.value = false;
         onSeekCancel();
       }}
       catchmousedown={start}

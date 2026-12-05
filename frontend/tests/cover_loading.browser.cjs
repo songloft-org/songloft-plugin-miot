@@ -220,6 +220,42 @@ const png = Buffer.from(
     await page.mouse.move(point.x, point.y);
     await decoded(".song-row:first-child .cover-image");
     assert.ok(!requestedCovers.has(99), "offscreen covers must not load");
+    if (width >= 600) {
+      const rail = await page.evaluate(() => {
+        const root = document.getElementById("plugin-view").shadowRoot;
+        const track = root.querySelector(".song-scrollbar").getBoundingClientRect();
+        const thumb = root.querySelector(".song-scrollbar-thumb").getBoundingClientRect();
+        return {
+          x: track.left + track.width / 2,
+          start: thumb.top + thumb.height / 2,
+          middle: track.top + track.height / 2,
+        };
+      });
+      await page.mouse.move(rail.x, rail.start);
+      await page.mouse.down();
+      await page.mouse.move(rail.x, rail.middle, { steps: 12 });
+      await page.waitForFunction(() => {
+        const root = document.getElementById("plugin-view").shadowRoot;
+        return root.querySelector(".songs-scroll").scrollTop > 2500;
+      });
+      // Give exposure and delayed bridge responses time to reach the browser.
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      const coversDuringDrag = [...requestedCovers].filter((id) => id >= 35 && id <= 70);
+      await page.mouse.move(rail.x - 32, rail.middle);
+      await page.mouse.up();
+      await page.waitForFunction(() => {
+        const root = document.getElementById("plugin-view").shadowRoot;
+        const list = root.querySelector(".songs-scroll");
+        return [...list.querySelectorAll(".song-row")].some((row) => {
+          const id = Number(row.querySelector(".song-title").textContent.split(" ").at(-1));
+          const image = row.querySelector(".cover-image")?.shadowRoot?.querySelector("img");
+          return id >= 35 && id <= 70 && image?.complete && image.naturalWidth === 128;
+        });
+      });
+      console.log(JSON.stringify({ coversDuringDrag }));
+      assert.deepEqual(coversDuringDrag, [], "new row covers must wait for release");
+    }
+    await page.mouse.move(point.x, point.y);
     await page.mouse.wheel({ deltaY: 100000 });
     await page.waitForFunction(() => {
       const list = document

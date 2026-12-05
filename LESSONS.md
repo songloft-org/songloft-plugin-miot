@@ -15,6 +15,12 @@
 - `340aca2` 的语音口令接口能保存并读回自定义词，实际对讲仍只匹配默认词。对讲在分流给普通语音引擎前读取已启用的自定义词，默认口令保留。
 - 回归用真实配置处理器保存两条自定义词，给实际对讲处理器输入识别文本，断言进入、退出、退出后的普通口令及关闭自定义开关。音箱发声未验。Seen 1× (2026-12-04)。
 
+### 用带封面的长歌单验证拖动
+
+- 在 [songloft-org/songloft#608 的 Windows Flutter 反馈](https://github.com/songloft-org/songloft/issues/608#issuecomment-7430833817) 后，用 Chromium 121 在 MIoT `2ac47ca` 的 100 首封面夹具上复现了拖动中间位置时的图片请求。只用无封面曲目能验证滚动位置，无法覆盖这部分工作。
+- 滑块按住期间先显示目标曲目，延后新进入视口的封面请求。已显示的封面保留，释放后为仍可见的曲目加载封面。回归检查实际滚动、请求、滑轨外松手后的图片解码，以及封面缺失和重试。
+- 本地插件在 Linux x86_64 / Node 22.17.1 / Docker Chromium 121 通过专项对照。Windows 10 Flutter WebView2 和报告人的实际曲库待复测。Seen 1× (2026-12-05)。
+
 ### 长歌单滚动条要检查拖动过程中的实际位置
 
 - 范围为 [songloft-org/songloft#608 的拖动卡顿反馈](https://github.com/songloft-org/songloft/issues/608#issuecomment-7402558549)，MIoT 基线 `68eb3b6`，宿主 `8484153`。Docker Chromium 121 的千首歌单在一次拖动中收到 13 次隐式回顶。Web Core 的 `scrollTo` 收到 `index: 0` 时先重置滚动位置，再应用偏移。
