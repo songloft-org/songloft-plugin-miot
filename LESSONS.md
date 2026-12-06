@@ -21,6 +21,12 @@
 - 滑块按住期间先显示目标曲目，延后新进入视口的封面请求。已显示的封面保留，释放后为仍可见的曲目加载封面。回归检查实际滚动、请求、滑轨外松手后的图片解码，以及封面缺失和重试。
 - 本地插件在 Linux x86_64 / Node 22.17.1 / Docker Chromium 121 通过专项对照。Windows 10 Flutter WebView2 和报告人的实际曲库待复测。Seen 1× (2026-12-05)。
 
+### 跨页拖动要在松手前验收歌曲位置
+
+- 700 多首的歌单在按住拖动时停在首批。MIoT v2026.12.5.0（`5d42e42`）用总数计算滑块范围，拖动预览只滚动当前已加载的行，松手后才按目标偏移取页。千首浏览器回归在正式包上因按住时看不到第 350–450 首而失败。 [songloft-org/songloft#608 的两段视频](https://github.com/songloft-org/songloft/issues/608#issuecomment-7449852857)
+- 拖入未加载的范围时合并移动事件，每次只请求目标附近的一页。拖回已加载范围后，晚到的预览页不能替换当前列表。回归在同一次按住拖动中检查中段和后段的可见歌曲，再延迟一页验证松手后的最终位置。封面请求仍延后到松手。
+- 2026-12-06，Linux x86_64、Node 22.17.1、Docker Chromium 121，宿主开发镜像 `00da3aa`，插件工作树相对 `5d42e42` 的前端差异 SHA-256 前 12 位为 `de87e155692d`。通过 1100px 和 390px 分页回归、嵌入 Web 的触摸与滚轮回归、封面请求回归、前后端类型检查、159 项前端及 1,588 项插件测试、双 bundle 与 QuickJS 构建和包校验。Windows 10 Flutter WebView2 和 Android 原生未复测。Seen 1× (2026-12-06)。
+
 ### 长歌单滚动条要检查拖动过程中的实际位置
 
 - 范围为 [songloft-org/songloft#608 的拖动卡顿反馈](https://github.com/songloft-org/songloft/issues/608#issuecomment-7402558549)，MIoT 基线 `68eb3b6`，宿主 `8484153`。Docker Chromium 121 的千首歌单在一次拖动中收到 13 次隐式回顶。Web Core 的 `scrollTo` 收到 `index: 0` 时先重置滚动位置，再应用偏移。

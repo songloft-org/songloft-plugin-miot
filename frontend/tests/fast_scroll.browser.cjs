@@ -294,7 +294,6 @@ const fixtures = {
         });
       await touch("touchStart", rail.top + 18);
       await touch("touchMove", (rail.top + rail.bottom) / 2);
-      await touch("touchEnd");
       await page.waitForFunction(() => {
         const list = window.miotTestRoot().querySelector(".songs-scroll");
         const first = list.querySelector(".song-title")?.textContent;
@@ -302,6 +301,7 @@ const fixtures = {
           Math.floor(list.scrollTop / 64);
         return index > 450 && index < 550;
       });
+      await touch("touchEnd");
       await session.detach();
     }
     console.log(

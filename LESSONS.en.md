@@ -21,6 +21,12 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 - While the scrollbar is held, show the target rows first and defer image requests for newly visible tracks. Keep displayed covers and load covers for tracks still visible on release. The regression checks actual scrolling, requests, image decoding after release outside the track, a missing cover, and image retry.
 - The local candidate passed the before-and-after browser check on Linux x86_64 / Node 22.17.1 / Docker Chromium 121. The Windows 10 Flutter WebView2 and the reporter's library remain to be checked. Seen 1× (2026-12-05).
 
+### Verify visible songs across page boundaries before releasing the scrollbar
+
+- A playlist of more than 700 songs got stuck on the first page during a drag. MIoT v2026.12.5.0 (`5d42e42`) sized the scrollbar using the total. The drag preview scrolled only the loaded rows and fetched the page at the target offset on release. The 1,000-song regression on the release build timed out while waiting for a song in the 350–450 range with the mouse held down. [Two videos in songloft-org/songloft#608](https://github.com/songloft-org/songloft/issues/608#issuecomment-7449852857)
+- Coalesce pointer updates when the drag enters an unloaded region and fetch one page near the target at a time. A late preview page must leave the visible page in place when the pointer returns to it. Check visible songs in the middle and later in the playlist during one held drag, then delay a page and verify the final position after release. Keep cover requests deferred until release.
+- On 2026-12-06, verification used Linux x86_64, Node 22.17.1, Docker Chromium 121, host dev image `00da3aa`, and the plugin worktree based on `5d42e42` with frontend diff SHA-256 prefix `de87e155692d`. Pagination at 1100px and 390px, embedded Web touch and wheel input, cover requests, both type checks, 159 frontend tests, 1,588 plugin tests, both bundles, QuickJS packaging, and package validation passed. Windows 10 Flutter WebView2 and native Android were not rerun. Seen 1× (2026-12-06).
+
 ### Check actual list positions throughout a long playlist drag
 
 - Scope is the [drag lag reported on songloft-org/songloft#608](https://github.com/songloft-org/songloft/issues/608#issuecomment-7402558549), with MIoT baseline `68eb3b6` and host `8484153`. A single drag on a 1,000-song fixture in Docker Chromium 121 wrote 13 implicit resets. Web Core's `scrollTo` resets the position before applying the offset when it receives `index: 0`.

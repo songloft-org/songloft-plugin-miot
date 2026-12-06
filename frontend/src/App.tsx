@@ -431,6 +431,13 @@ const SongListRow = memo(function SongListRow({
   );
 });
 
+type SongDragPreview = {
+  top: number;
+  timer?: ReturnType<typeof setTimeout>;
+  pending?: Promise<void>;
+  released: boolean;
+};
+
 function SongList() {
   useObservedFields(() => [
     state.loading,
@@ -470,6 +477,7 @@ function SongList() {
   const [footerHeight, setFooterHeight] = useState(0);
   const scrollTop = useMemo(() => ref(0), []);
   const scrollbarDragging = useMemo(() => ref(false), []);
+  const dragPreview = useRef<SongDragPreview | null>(null);
   const localTop = useRef(0);
   useEffect(() => {
     localTop.current = 0;
@@ -520,23 +528,91 @@ function SongList() {
     scrollTop.value = state.songsFirstOffset * rowHeight + top;
     jumpToOffset(top);
   };
-  const previewSeek = (top: number) => {
-    const relative = top - firstOffset * rowHeight;
-    if (relative >= 0 && relative < songs.length * rowHeight + footerHeight) {
-      scrollToOffset(Math.min(relative, localMax(songs.length)));
-    } else {
-      cancelScrollPreview();
-    }
-  };
-  async function commitSeek(top: number) {
+  function cancelDragPreview() {
+    const drag = dragPreview.current;
+    dragPreview.current = null;
+    clearTimeout(drag?.timer);
     cancelScrollPreview();
-    const target = Math.min(
+    if (drag) store.cancelSongSeek();
+  }
+  useEffect(() => cancelDragPreview, [
+    state.selectedPlaylistId,
+    state.songSearch,
+  ]);
+
+  function songIndexAt(top: number) {
+    return Math.min(
       Math.max(0, (total ?? songs.length) - 1),
       Math.floor(top / rowHeight),
     );
+  }
+  function loadedScrollOffset(top: number) {
+    const count = store.visibleSongs.value.length;
+    const relative = top - state.songsFirstOffset * rowHeight;
+    if (relative < 0 || relative >= count * rowHeight + footerHeight) return null;
+    return Math.min(relative, localMax(count));
+  }
+  function previewSeek(top: number) {
+    const drag = dragPreview.current;
+    if (!drag) return;
+    drag.top = top;
+    const offset = loadedScrollOffset(top);
+    if (offset !== null) {
+      clearTimeout(drag.timer);
+      drag.timer = undefined;
+      scrollToOffset(offset);
+      return;
+    }
+    cancelScrollPreview();
+    if (total === null || drag.timer || drag.pending) return;
+    // Sample the latest pointer position and keep one page request in flight.
+    drag.timer = setTimeout(() => {
+      drag.timer = undefined;
+      const sampledTop = drag.top;
+      const target = songIndexAt(sampledTop);
+      drag.pending = (async () => {
+        try {
+          const local = await store.seekSongIndex(target, (first, count) => {
+            if (dragPreview.current !== drag) return false;
+            const latest = songIndexAt(drag.top);
+            if (latest >= first && latest < first + count) return true;
+            return !drag.released && loadedScrollOffset(drag.top) === null;
+          });
+          if (local !== null && !drag.released && dragPreview.current === drag) {
+            const offset =
+              loadedScrollOffset(drag.top) ?? loadedScrollOffset(sampledTop);
+            if (offset !== null) setScrollOffset(offset);
+          }
+        } catch {
+          // Keep the last visible page. Releasing the thumb retries the final target.
+        } finally {
+          drag.pending = undefined;
+          if (
+            dragPreview.current === drag &&
+            !drag.released &&
+            drag.top !== sampledTop
+          )
+            previewSeek(drag.top);
+        }
+      })();
+    }, 100);
+  }
+  async function commitSeek(top: number) {
+    const drag = dragPreview.current;
+    if (!drag) return;
+    drag.top = top;
+    drag.released = true;
+    clearTimeout(drag.timer);
+    cancelScrollPreview();
+    if (drag.pending) {
+      if (loadedScrollOffset(top) === null) await drag.pending;
+      else store.cancelSongSeek();
+    }
+    if (dragPreview.current !== drag) return;
+    const target = songIndexAt(top);
     try {
       const local = total === null ? target : await store.seekSongIndex(target);
-      if (local === null) return;
+      if (local === null || dragPreview.current !== drag) return;
       const withinRow = top - target * rowHeight;
       setScrollOffset(
         Math.min(
@@ -545,7 +621,9 @@ function SongList() {
         ),
       );
     } catch (error) {
-      store.notify(messageOf(error), "error");
+      if (dragPreview.current === drag) store.notify(messageOf(error), "error");
+    } finally {
+      if (dragPreview.current === drag) dragPreview.current = null;
     }
   }
   async function browseSongPage(earlier: boolean, retry = false) {
@@ -881,6 +959,7 @@ function SongList() {
                   localTop.current = top;
                   scrollTop.value = firstOffset * rowHeight + top;
                   if (!web) onScroll(top);
+                  if (scrollbarDragging.value) return;
                   if (upward && firstOffset > 0 && top < rowHeight * 5)
                     void browseSongPage(true);
                   if (top + viewport >= songs.length * rowHeight - rowHeight * 10)
@@ -947,10 +1026,11 @@ function SongList() {
                   dragging={scrollbarDragging}
                   web={web}
                   onSeekStart={() => {
-                    cancelScrollPreview();
+                    cancelDragPreview();
                     store.cancelSongSeek();
+                    dragPreview.current = { top: 0, released: false };
                   }}
-                  onSeekCancel={cancelScrollPreview}
+                  onSeekCancel={cancelDragPreview}
                   onSeek={previewSeek}
                   onCommit={commitSeek}
                 />

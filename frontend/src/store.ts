@@ -719,7 +719,10 @@ export function cancelSongSeek() {
   songRequest++;
   state.songsSeeking = false;
 }
-export async function seekSongIndex(index: number): Promise<number | null> {
+export async function seekSongIndex(
+  index: number,
+  acceptPage?: (offset: number, count: number) => boolean,
+): Promise<number | null> {
   const total = state.songsTotal;
   const local = index - state.songsFirstOffset;
   if (local >= 0 && local < state.songs.length) return local;
@@ -741,6 +744,7 @@ export async function seekSongIndex(index: number): Promise<number | null> {
     if (request !== songRequest) return null;
     if (!page.songs.length)
       throw new Error("这个位置没有歌曲，请重新定位");
+    if (acceptPage && !acceptPage(offset, page.songs.length)) return null;
     applySongPage(page, offset, "replace");
     state.songsMoreError = "";
     state.songsEarlierError = "";

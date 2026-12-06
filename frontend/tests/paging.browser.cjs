@@ -39,6 +39,8 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
   let progressAvailable = true;
   let releaseSecond,
     holdSecond = true;
+  let holdPreview = false;
+  let releasePreview;
   const requestedPages = [];
   const browser = await puppeteer.launch({
     headless: true,
@@ -132,6 +134,11 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
           holdSecond = false;
           void reply();
         };
+        return;
+      }
+      if (holdPreview && url.pathname.endsWith("/songs")) {
+        holdPreview = false;
+        releasePreview = () => void reply();
         return;
       }
       void reply();
@@ -273,6 +280,78 @@ const height = Number(process.env.MIOT_TEST_HEIGHT || 740);
       );
     });
     assert.equal(requestedPages.at(-1).offset, 0);
+
+    const grabThumb = async () => {
+      const thumbCenter = await page.evaluate(() => {
+        const thumb = document
+          .getElementById("plugin-view")
+          .shadowRoot.querySelector(".song-scrollbar-thumb")
+          .getBoundingClientRect();
+        return thumb.top + thumb.height / 2;
+      });
+      await page.mouse.move(track.x, thumbCenter);
+      await page.mouse.down();
+    };
+    const dragTo = (fraction) =>
+      page.mouse.move(
+        track.x,
+        track.top + fraction * (track.bottom - track.top),
+      );
+    const waitForVisibleSong = (low, high) =>
+      page.waitForFunction(
+        (low, high) => {
+          const list = document
+            .getElementById("plugin-view")
+            .shadowRoot.querySelector(".songs-scroll");
+          const first = list.querySelector(".song-title")?.textContent;
+          const visible =
+            Number(first?.match(/^Song (\d+) /)?.[1]) +
+            Math.floor(list.scrollTop / 64);
+          return visible >= low && visible <= high;
+        },
+        { timeout: 5000 },
+        low,
+        high,
+      );
+    await grabThumb();
+    await dragTo(0.4);
+    await waitForVisibleSong(350, 450);
+    await dragTo(0.75);
+    await waitForVisibleSong(700, 800);
+    await page.mouse.up();
+
+    // A slow preview may finish after the thumb has returned to the visible page.
+    holdPreview = true;
+    await grabThumb();
+    await dragTo(0.4);
+    for (let i = 0; i < 50 && !releasePreview; i++)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(releasePreview, "dragging into an unloaded page should request it");
+    await dragTo(0.75);
+    await page.mouse.up();
+    await page.waitForFunction(
+      () =>
+        !document
+          .getElementById("plugin-view")
+          .shadowRoot.querySelector(".songs-page-feedback")
+          .textContent.includes("正在定位"),
+      { timeout: 5000 },
+    );
+    const heldOffset = requestedPages.at(-1).offset;
+    const lateResponse = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith("/songs") &&
+        url.searchParams.get("offset") === String(heldOffset);
+    });
+    releasePreview();
+    await (await lateResponse).text();
+    await page.evaluate(() =>
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      ),
+    );
+    await waitForVisibleSong(700, 800);
+
     const input = await page.evaluateHandle(() =>
       document
         .getElementById("plugin-view")
