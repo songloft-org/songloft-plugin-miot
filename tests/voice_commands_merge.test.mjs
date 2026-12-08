@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
+import test from 'node:test';
 import { getDefaultVoiceCommands } from '../src/voicecmd/defaults.ts';
+import { loader } from './chat_loader.mjs';
+
+const { ConfigManager } = loader()('../src/config/manager.ts');
+const storage = new Map();
 
 globalThis.songloft = {
   log: { info: () => {}, warn: () => {}, error: () => {} },
+  storage: {
+    get: async key => storage.get(key),
+    set: async (key, value) => storage.set(key, value),
+  },
 };
 
-// 模拟 ConfigManager.getVoiceCommands 里的合并逻辑
-function mergeWithDefaults(commands) {
-  if (commands.length === 0) return getDefaultVoiceCommands();
-  const defaults = getDefaultVoiceCommands();
-  const seen = new Set(commands.map(c => `${c.type}::${c.param ?? ''}`));
-  const missing = defaults.filter(d => !seen.has(`${d.type}::${d.param ?? ''}`));
-  return missing.length > 0 ? [...commands, ...missing] : commands;
+async function mergeWithDefaults(commands) {
+  const config = new ConfigManager();
+  await config.saveVoiceCommands(commands);
+  return config.getVoiceCommands();
 }
 
 // 场景 1：老配置里没有 play_index，应被补齐
@@ -21,7 +27,7 @@ function mergeWithDefaults(commands) {
     { type: 'play_song', keywords: ['播放歌曲'], enabled: true },
     { type: 'stop', keywords: ['停止'], enabled: true },
   ];
-  const merged = mergeWithDefaults(old);
+  const merged = await mergeWithDefaults(old);
   const playIndex = merged.find(c => c.type === 'play_index');
   assert.ok(playIndex, 'play_index should be appended');
   assert.ok(playIndex.keywords.includes('播放第'));
@@ -36,7 +42,7 @@ function mergeWithDefaults(commands) {
   const old = getDefaultVoiceCommands().map(c => ({ ...c }));
   const customIdx = old.findIndex(c => c.type === 'play_index');
   old[customIdx] = { ...old[customIdx], keywords: ['我的自定义'], enabled: false };
-  const merged = mergeWithDefaults(old);
+  const merged = await mergeWithDefaults(old);
   const playIndexEntries = merged.filter(c => c.type === 'play_index');
   assert.equal(playIndexEntries.length, 1, 'no duplicate play_index');
   assert.deepEqual(playIndexEntries[0].keywords, ['我的自定义']);
@@ -48,7 +54,7 @@ function mergeWithDefaults(commands) {
   const old = [
     { type: 'set_play_mode', keywords: ['随机'], param: 'random', enabled: false },
   ];
-  const merged = mergeWithDefaults(old);
+  const merged = await mergeWithDefaults(old);
   const modes = merged.filter(c => c.type === 'set_play_mode');
   const params = modes.map(m => m.param).sort();
   // 默认包含 random/single/singlePlay/loop/order 五个，用户已有 random，另外四个应被补齐
@@ -61,9 +67,44 @@ function mergeWithDefaults(commands) {
 
 // 场景 4：空配置回退到完整默认列表
 {
-  const merged = mergeWithDefaults([]);
+  const merged = await mergeWithDefaults([]);
   const defaults = getDefaultVoiceCommands();
   assert.equal(merged.length, defaults.length);
 }
 
 console.log('All voice_commands merge tests passed!');
+
+test('upgrade adds the local song keyword once and keeps saved customizations', async () => {
+  storage.clear();
+  const config = new ConfigManager();
+  const playSong = { type: 'play_song', keywords: ['播放歌曲', '听我点歌'], enabled: false };
+  const stop = { type: 'stop', keywords: ['停止'], enabled: true };
+  await config.saveVoiceCommands([playSong, stop]);
+
+  await config.migratePlayLocalSongKeyword();
+  await new ConfigManager().migratePlayLocalSongKeyword();
+  const upgraded = await config.getVoiceCommands();
+  assert.deepEqual(upgraded.slice(0, 2), [
+    { ...playSong, keywords: [...playSong.keywords, '播放本地歌曲'] },
+    stop,
+  ]);
+
+  await config.saveVoiceCommands([playSong, stop]);
+  const restarted = new ConfigManager();
+  await restarted.migratePlayLocalSongKeyword();
+  assert.deepEqual((await restarted.getVoiceCommands()).slice(0, 2), [playSong, stop]);
+
+  await restarted.saveVoiceCommands([]);
+  const defaultPlaySong = (await restarted.getVoiceCommands()).find(command => command.type === 'play_song');
+  assert.ok(defaultPlaySong.keywords.includes('播放本地歌曲'));
+});
+
+test('upgrade keeps an existing local song keyword in place', async () => {
+  storage.clear();
+  const config = new ConfigManager();
+  const playSong = { type: 'play_song', keywords: ['播放本地歌曲', '播放歌曲'], enabled: true };
+  await config.saveVoiceCommands([playSong]);
+
+  await config.migratePlayLocalSongKeyword();
+  assert.deepEqual((await config.getVoiceCommands())[0], playSong);
+});

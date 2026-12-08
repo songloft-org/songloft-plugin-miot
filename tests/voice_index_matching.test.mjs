@@ -118,6 +118,15 @@ test('song names containing ordinals reach song search', async () => {
   assert.deepEqual(actions, [{ type: 'play_song', name: '第一天' }]);
 });
 
+test('the local song keyword alone uses the existing empty song name behavior', async () => {
+  const { engine, actions } = createEngine();
+  await handleQuery(engine, '播放本地歌曲');
+  assert.deepEqual(actions, [{ type: 'play_song', name: '' }]);
+  const result = await engine.testCommand('播放本地歌曲', 'speaker');
+  assert.equal(result.keyword, '播放本地歌曲');
+  assert.equal(result.argument, '');
+});
+
 test('invalid ordinal names fall through to a configured song keyword', async () => {
   const commands = defaults.getDefaultVoiceCommands();
   commands.find(command => command.type === 'play_song').keywords.push('播放');
@@ -241,6 +250,7 @@ for (const [keyword, type] of [
   ['放歌单', 'play_playlist'],
   ['播放列表', 'play_playlist'],
   ['播放歌曲', 'play_song'],
+  ['播放本地歌曲', 'play_song'],
   ['播放歌手', 'play_artist'],
 ]) {
   for (const name of ['继续听', '恢复播放', '下一首', '暂停', '随机播放', '取消收藏歌曲', '30分钟后停止播放', '播放歌曲晴天']) {

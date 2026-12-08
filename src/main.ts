@@ -24,7 +24,6 @@ import { ConversationMonitor } from './conversation/monitor';
 import { RemoteCallerIntercom } from './conversation/remote-caller-intercom';
 import { VoiceEngine } from './voicecmd/engine';
 import { AIAnalyzer } from './voicecmd/ai_analyzer';
-import { getDefaultVoiceCommands } from './voicecmd/engine';
 import { IndexingManager } from './indexing/manager';
 import { MemoryService } from './memory';
 import { DLNAReceivers } from './receiver/receivers';
@@ -122,6 +121,7 @@ async function onInit(): Promise<void> {
 
   // 初始化管理器
   configManager = new ConfigManager();
+  await configManager.migratePlayLocalSongKeyword();
   accountManager = new AccountManager(configManager);
   await accountManager.init();
 
@@ -206,31 +206,6 @@ async function onInit(): Promise<void> {
     voiceEngine,
   );
   scheduler = new Scheduler(configManager, executor);
-
-  // 如果配置中没有语音口令配置，写入默认配置；已有配置时补充新增的默认口令类型
-  const existingCommands = await configManager.getVoiceCommands();
-  if (!existingCommands || existingCommands.length === 0) {
-    const defaultCommands = getDefaultVoiceCommands();
-    await configManager.saveVoiceCommands(defaultCommands);
-    songloft.log.info(
-      `[VoiceCmd] Initialized ${defaultCommands.length} default voice commands`,
-    );
-  } else {
-    const defaultCommands = getDefaultVoiceCommands();
-    const existingTypes = new Set(
-      existingCommands.map((c) => c.type + (c.param || '')),
-    );
-    const missing = defaultCommands.filter(
-      (c) => !existingTypes.has(c.type + (c.param || '')),
-    );
-    if (missing.length > 0) {
-      const merged = [...existingCommands, ...missing];
-      await configManager.saveVoiceCommands(merged);
-      songloft.log.info(
-        `[VoiceCmd] Merged ${missing.length} new default voice commands: ${missing.map((c) => c.type).join(', ')}`,
-      );
-    }
-  }
 
   // 注册所有路由
   registerAccountHandlers(router, accountManager, authService);

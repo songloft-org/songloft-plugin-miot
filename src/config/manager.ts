@@ -26,13 +26,14 @@ import { DEFAULT_CHAT_CONFIG, readChatConfig, validateChatConfig } from '../chat
 import type { ChatConfig } from '../chat/types';
 
 import { DEFAULT_MEMORY_MAX_RECORDS, normalizeMemoryMaxRecords } from '../memory/types';
-import { getDefaultVoiceCommands } from '../voicecmd/defaults';
+import { getDefaultVoiceCommands, PLAY_LOCAL_SONG_KEYWORD } from '../voicecmd/defaults';
 
 // ===== 存储键常量 =====
 const STORAGE_KEY_CONFIG = 'config';
 const STORAGE_KEY_ACCOUNTS = 'accounts';
 const STORAGE_KEY_WEBHOOKS = 'webhooks';
 const STORAGE_KEY_VOICE_COMMANDS = 'voice_commands';
+const STORAGE_KEY_PLAY_LOCAL_SONG_MIGRATED = 'voice_commands:play_local_song_migrated';
 const STORAGE_KEY_SCHEDULED_TASKS = 'scheduled_tasks';
 const STORAGE_KEY_SCHEDULE_LOGS = 'schedule_logs';
 const STORAGE_KEY_AI_CONFIG = 'ai_config';
@@ -682,6 +683,19 @@ export class ConfigManager {
   }
 
   // ===== 语音口令 =====
+
+  async migratePlayLocalSongKeyword(): Promise<void> {
+    if (await this.load(STORAGE_KEY_PLAY_LOCAL_SONG_MIGRATED, false)) return;
+
+    const commands = await this.load<VoiceCommand[]>(STORAGE_KEY_VOICE_COMMANDS, []);
+    const keywords = commands.find(command => command.type === 'play_song')?.keywords;
+    if (Array.isArray(keywords) && !keywords.includes(PLAY_LOCAL_SONG_KEYWORD)) {
+      keywords.push(PLAY_LOCAL_SONG_KEYWORD);
+      await this.saveVoiceCommands(commands);
+    }
+    // 后续仍可在设置中删除该口令词。
+    await this.save(STORAGE_KEY_PLAY_LOCAL_SONG_MIGRATED, true);
+  }
 
   /** 获取语音口令配置，存储为空时回退到默认口令 */
   async getVoiceCommands(): Promise<VoiceCommand[]> {
