@@ -37,7 +37,7 @@ function findById(records: Map<string, MemoryRecord>, id: string): MemoryRecord 
   return null;
 }
 
-const AMBIGUITY_STORAGE_KEY = 'memory:v3:ambiguous';
+const AMBIGUITY_STORAGE_KEY = 'memory_v3_ambiguous';
 const MAX_AMBIGUITY_RECORDS = 20;
 const HIT_FLUSH_DELAY_MS = 5000;
 const AMBIGUITY_FLUSH_DELAY_MS = 2000;

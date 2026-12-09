@@ -3,7 +3,8 @@ import type { AIMessage } from '../ai/client';
 import type { ChatConfig, ChatMemory, ChatSnapshot, ChatTurn } from './types';
 const empty = (): ChatSnapshot => ({ version: 1, revision: 0, context_since: 0, history: [], summary: '', summary_sources: [], extracted_sources: [], memories: [] });
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
-const key = (scope: string) => `chat:v1:${scope}`;
+/** 存储键会直接当文件名落盘：冒号、双引号、方括号在 Windows 上非法，故用下划线分隔并对 scope 编码。 */
+const key = (scope: string) => `chat_v1_${encodeURIComponent(scope)}`;
 /** 分设备串行写入；后台结果必须匹配存储版本，清空之后无法复活。 */
 export class ChatMemoryService {
   private tails = new Map<string, Promise<unknown>>();
