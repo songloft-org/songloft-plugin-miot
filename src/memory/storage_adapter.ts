@@ -7,7 +7,7 @@ import type {
   MemoryStorageAdapter as MemoryStorageAdapterContract,
 } from './types';
 
-const MEMORY_STORAGE_KEY = 'memory:v1:records';
+const MEMORY_STORAGE_KEY = 'memory_v1_records';
 
 function emptySnapshot(): MemoryStoreSnapshot {
   return {

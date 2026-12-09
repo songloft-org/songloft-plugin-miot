@@ -7,7 +7,7 @@ import type { ConfigManager } from '../config/manager';
 import type { MemoryLoadResult, MemoryRecord, MemoryStorageAdapter, MemoryStoreSnapshot } from '../memory';
 import { runMemoryV2SelfTest } from '../memory/self_test';
 
-const MEMORY_STORAGE_KEY = 'memory:v1:records';
+const MEMORY_STORAGE_KEY = 'memory_v1_records';
 
 type SelfTestStep =
   | 'start'
