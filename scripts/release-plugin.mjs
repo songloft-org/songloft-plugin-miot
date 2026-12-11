@@ -57,7 +57,15 @@ const execute = (command, args, cwd, capture = true) => execFileSync(command, ar
 function readJSON(path) { return JSON.parse(readFileSync(path, 'utf8')); }
 function writeJSON(path, value) { writeFileSync(path, JSON.stringify(value, null, 2) + '\n'); }
 
-export function releasePending({ root, repository, toolchain, now = () => new Date(), run = execute, build } = {}) {
+// Windows 存储键迁移与修正后的测试夹具从同一版本发出。
+const SUPERSEDED_SOURCES = new Map([
+  ['a7268ddf4203b2f328432642091fd44da81c17e4', '0c4a27e469c71730bed02d6028f29594b40d4143'],
+]);
+
+export function releasePending({
+  root, repository, toolchain, now = () => new Date(), run = execute, build,
+  supersededSources = SUPERSEDED_SOURCES,
+} = {}) {
   const git = (...args) => run('git', args, root);
   const gh = (...args) => run('gh', args, root);
   const staging = mkdtempSync(join(tmpdir(), 'miot-release-'));
@@ -100,10 +108,19 @@ export function releasePending({ root, repository, toolchain, now = () => new Da
       .filter(([source, author, subject]) => !isVersionCommit(author, subject) &&
         hasPackageChanges(git('diff', '--name-only', '--no-renames', '-z', `${source}^`, source).split('\0').filter(Boolean)));
     if (!pending.length) break;
-    const [source] = pending[0];
     // 发布成功、main 元数据写入失败时，重跑接回已发布包，不重复发同一提交。
     const releases = JSON.parse(gh('api', '--paginate', '--slurp', `repos/${repository}/releases?per_page=100`)).flat();
-    const existing = releases.find(item => !item.draft && !item.prerelease && releaseSource(item.body) === source);
+    const findExisting = source => releases.find(item => !item.draft && !item.prerelease && releaseSource(item.body) === source);
+    const [source] = pending.find(([candidate], index) => {
+      const replacement = supersededSources.get(candidate);
+      if (!replacement || findExisting(candidate)) return true;
+      if (pending[index + 1]?.[0] !== replacement) {
+        throw new Error(`Replacement ${replacement} for ${candidate} must be the next pending package commit`);
+      }
+      console.log(`Release source ${candidate} superseded by ${replacement}`);
+      return false;
+    });
+    const existing = findExisting(source);
     if (existing) {
       const manifest = JSON.parse(git('show', `${existing.tag_name}:plugin.json`));
       markPublished(source, manifest.version, manifest);

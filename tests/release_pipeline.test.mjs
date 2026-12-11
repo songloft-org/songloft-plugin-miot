@@ -20,7 +20,7 @@ test('legacy tomorrow version starts at .1 and resumes the real date without reu
   assert.equal(nextVersion(['v2026.2.30.999', 'v2026.2.28.3'], '2026.2.28.3', new Date('2026-02-28T12:00:00Z')), '2026.2.28.4');
 });
 
-test('only generated version commits are skipped and source markers are exact SHA values', () => {
+test('version markers require the bot author and release sources require exact SHA values', () => {
   assert.equal(isVersionCommit('github-actions[bot]', 'chore(release): bump to v2026.10.15.1'), true);
   assert.equal(isVersionCommit('developer', 'chore(release): bump to v2026.10.15.1'), false);
   const sha = 'a'.repeat(40);
@@ -81,7 +81,9 @@ function fixture(t, { documentation = false } = {}) {
     writeFileSync(join(snapshot, 'dist/_build/plugin.json'), JSON.stringify({ ...manifest, entryHash: source, zipHash: source }));
     writeFileSync(join(snapshot, 'dist/miot.jsplugin.zip'), source);
   };
-  const publish = () => releasePending({ root, repository: 'example/miot', run, build, now: () => new Date('2026-10-14T12:00:00Z') });
+  const publish = supersededSources => releasePending({
+    root, repository: 'example/miot', run, build, supersededSources, now: () => new Date('2026-10-14T12:00:00Z'),
+  });
   return { first, second, releases, builds, publish, root, git, execute, commit, changeFile,
     failPush: value => { failPush = value; }, failBuild: value => { failBuild = value; },
     append: callback => { appendCommit = callback; } };
@@ -141,12 +143,37 @@ test('failed checks never publish or advance that commit, rerun resumes the queu
   assert.equal(f.releases.length, 2);
 });
 
+test('a superseded source uses no revision and the replacement must pass all checks', t => {
+  const f = fixture(t);
+  const superseded = new Map([[f.first, f.second]]);
+  f.failBuild(true);
+  assert.throws(() => f.publish(superseded), /quality failed/);
+  assert.deepEqual(f.releases, []);
+  assert.deepEqual(f.builds, []);
+  assert.equal(JSON.parse(f.execute('git', ['show', 'origin/main:plugin.json'], f.root)).releaseSource, undefined);
+
+  f.failBuild(false);
+  assert.deepEqual(f.publish(superseded), [{ source: f.second, version: '2026.10.15.1' }]);
+  assert.equal(f.execute('git', ['rev-parse', 'v2026.10.15.1^'], f.root), f.second);
+  assert.deepEqual(f.publish(superseded), []);
+});
+
+test('a superseded source cannot skip an intervening package commit', t => {
+  const f = fixture(t);
+  const third = f.commit('third');
+  f.git('push', 'origin', 'main');
+  const superseded = new Map([[f.first, third]]);
+  assert.throws(() => f.publish(superseded), /must be the next pending package commit/);
+  assert.deepEqual(f.releases, []);
+  assert.deepEqual(f.builds, []);
+});
+
 test('release success followed by metadata push failure is recovered without duplicate publication', t => {
   const f = fixture(t); f.failPush(true);
   assert.throws(() => f.publish(), /push rejected/);
   assert.equal(f.releases.length, 1);
   f.failPush(false);
-  assert.deepEqual(f.publish().map(item => item.source), [f.second]);
+  assert.deepEqual(f.publish(new Map([[f.first, f.second]])).map(item => item.source), [f.second]);
   assert.equal(f.releases.length, 2);
   assert.equal(f.builds.filter(item => item.source === f.first).length, 1);
 });

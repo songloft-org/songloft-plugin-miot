@@ -26,6 +26,7 @@
 - 处理 [songloft-org/songloft#630](https://github.com/songloft-org/songloft/issues/630) 时，插件基线 `ccfaee1` 加初版自定义请求体改动通过专项测试和类型检查，完整测试仍报 `unexpected dependency` 和 `parseAIRequestBody is not defined`。部分测试自行转译源码并逐项传入依赖，类型检查无法发现这些夹具缺少新增导入。
 - 播放测试用共享加载器读取实际聊天配置模块，前端状态测试传入实际解析器和配置默认值。Linux x86_64、Node 22.17.1 上，插件 1,602 项和前端 160 项全部通过。Seen 1× (2026-12-11)。
 - 同日合并远端 `a7268dd` 后复现 5 项发布测试失败。Windows 存储键改名时，直接写入历史数据和损坏数据的测试夹具也要同步键名。自动发布按顺序对历史提交逐一验收，后续提交通过测试也只能证明该提交的结果。 [历史提交的发布日志](https://github.com/songloft-org/songloft-plugin-miot/actions/runs/48294288644)
+- 恢复队列时按完整 SHA 指定 `0c4a27e` 替代 `a7268dd`，只有紧接着的打包提交可以接受完整检查后发布。回归覆盖替代提交失败时保持队列位置、拒绝跳过中间的代码提交，以及已发布包的元数据续跑。Seen 次数不变。 [发布规则](docs/releases.md)
 
 ### 对讲口令要验收配置保存和识别分流
 

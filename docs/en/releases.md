@@ -10,10 +10,12 @@ Every package passes type checks, plugin/frontend tests, build, and validation f
 
 If publication succeeds but the mainline metadata push fails, a retry adopts that commit's published version without releasing it twice. Failed checks leave the queue position intact for a later workflow to resume.
 
+The Windows storage-key migration at `a7268dd` left stale test fixtures. The queue ships that change with `0c4a27e`, which immediately follows it and fixes the fixtures. The rule pairs full source SHAs and requires the replacement to be the next pending package commit and pass every check. The superseded commit consumes no separate revision. Existing releases are still reconciled against their original source.
+
 Validate release logic locally:
 
 ```bash
 node --test tests/release_pipeline.test.mjs
 ```
 
-Tests use temporary local Git remotes and a mocked GitHub Release API. They cover day rollover, revisions, migration, batch pushes, commits arriving during builds, skipped documentation additions/deletions, later code publication, retry recovery, duplicate prevention, and tag/source correspondence without publishing to a real repository.
+Tests use temporary local Git remotes and a mocked GitHub Release API. They cover day rollover, revisions, migration, batch pushes, commits arriving during builds, skipped documentation additions/deletions, later code publication, explicit source replacement and retry recovery, duplicate prevention, and tag/source correspondence without publishing to a real repository.
