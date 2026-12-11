@@ -10,6 +10,11 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Clear the last measured duration before replaying a fixed-link track
+
+- In the isolated [songloft-org/songloft#629](https://github.com/songloft-org/songloft/issues/629) regression, plugin baseline `0c4a27e` measured 32 seconds and kept that value on the queue entry when replaying the same song.
+- Measure a track marked `bypass_cache` again on each play. Prefer the device duration and fall back to a fresh origin probe. The regression covers replay with a 41-second device duration and a device reporting neither duration nor position, which advances at the origin's current 41-second duration. Seen 1× (2026-12-11).
+
 ### Run both full suites after adding runtime dependencies to configuration
 
 - For [songloft-org/songloft#630](https://github.com/songloft-org/songloft/issues/630), the first request-body changes on plugin baseline `ccfaee1` passed targeted tests and type checks. The full suites reported `unexpected dependency` and `parseAIRequestBody is not defined`. Some tests transpile source files and supply dependencies explicitly, so type checks cannot detect missing imports in those fixtures.

@@ -417,6 +417,74 @@ for (const [duration, seek, position, streamDuration] of [
   }
 }
 
+test('a cache-bypassed track remeasures its duration on replay and then advances', async () => {
+  await withClock(async h => {
+    let length = 32;
+    let streamStartedAt;
+    const { manager, pushes } = player({
+      mode: 'order',
+      initialSongs: [{ ...songs[0], type: 'remote', duration: 0, bypass_cache: true }, { ...songs[1] }],
+      service: {
+        getPlayState: async () => {
+          const elapsed = (Date.now() - streamStartedAt) / 1000;
+          return { status: 1, position: Math.min(elapsed, length), duration: length, hasPosition: true };
+        },
+      },
+    });
+    streamStartedAt = Date.now();
+    assert.equal(await manager.playCurrent(), true);
+    await h.advance(6000);
+    assert.equal(manager.getCurrentSong().duration, 32);
+
+    length = 41;
+    streamStartedAt = Date.now();
+    assert.equal(await manager.playCurrent(), true);
+    assert.match(pushes[0], /\?access_token=test-token&play_session=/);
+    assert.notEqual(pushes[0], pushes[1], 'replaying the same link needs a new media session');
+    assert.equal(manager.getCurrentSong().duration, 0);
+    await h.advance(6000);
+    assert.equal(manager.getCurrentSong().duration, 41);
+    assert.equal(h.hostCalls.filter(args => args[1] === '/api/v1/songs/16/playback-duration').length, 0);
+    await h.advance(34999);
+    assert.equal(pushes.length, 2);
+    assert.equal(manager.getCurrentSong().id, 16);
+    await h.advance(1);
+    assert.match(pushes.at(-1), /\/songs\/17\/play/);
+    manager.cleanup();
+    assert.equal(h.timers.size, 0);
+  });
+});
+
+test('a cache-bypassed track with no device clock advances using a fresh source duration', async () => {
+  await withClock(async h => {
+    const { manager, pushes } = player({
+      mode: 'order',
+      initialSongs: [
+        { ...songs[0], type: 'remote', duration: 32, bypass_cache: true, url: '/api/v1/songs/16/play/v1' },
+        { ...songs[1] },
+      ],
+      service: { getPlayState: async () => ({ status: 0, position: 0, duration: 0, hasPosition: false }) },
+    });
+    const defaultCall = http.callHostAPI;
+    http.callHostAPI = async (...args) => {
+      if (args[0] === 'GET' && args[1] === '/api/v1/songs/16/playback-duration') {
+        h.hostCalls.push(args);
+        return { duration: 41 };
+      }
+      return defaultCall(...args);
+    };
+    assert.equal(await manager.playCurrent(), true);
+    await h.advance(40999);
+    assert.equal(manager.getCurrentSong().duration, 41);
+    assert.equal(pushes.length, 1);
+    assert.equal(h.hostCalls.filter(args => args[1] === '/api/v1/songs/16/playback-duration').length, 1);
+    await h.advance(1);
+    assert.match(pushes.at(-1), /\/songs\/17\/play/);
+    manager.cleanup();
+    assert.equal(h.timers.size, 0);
+  });
+});
+
 test('issue 495: successive episodes ending without detail advance promptly and preserve the following timer', async () => {
   await withClock(async h => {
     const metadata = [593, 651, 496];

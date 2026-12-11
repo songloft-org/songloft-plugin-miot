@@ -10,6 +10,11 @@
 
 ## 条目
 
+### 固定链接曲目重播前要清除上次设备测得的时长
+
+- [songloft-org/songloft#629](https://github.com/songloft-org/songloft/issues/629) 的隔离回归中，插件基线 `0c4a27e` 第一次测得 32 秒后将结果保留在队列对象，同曲重播沿用这个值。
+- 标记 `bypass_cache` 的曲目每次起播重新测量。设备流长优先，缺失时用后端本次探测的源站时长。回归覆盖同曲重播时设备改报 41 秒，以及设备完全不提供时长和进度时按当前源站的 41 秒接播。Seen 1× (2026-12-11)。
+
 ### 配置新增运行时依赖后执行完整测试
 
 - 处理 [songloft-org/songloft#630](https://github.com/songloft-org/songloft/issues/630) 时，插件基线 `ccfaee1` 加初版自定义请求体改动通过专项测试和类型检查，完整测试仍报 `unexpected dependency` 和 `parseAIRequestBody is not defined`。部分测试自行转译源码并逐项传入依赖，类型检查无法发现这些夹具缺少新增导入。

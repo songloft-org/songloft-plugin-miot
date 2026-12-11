@@ -20,6 +20,7 @@ export interface PlaybackURLOptions {
   normalize?: boolean;
   seekSeconds?: number;
   speed?: number;
+  playSession?: string;
   baseUrl?: string;
 }
 
@@ -32,7 +33,7 @@ export interface PlaybackURLOptions {
  */
 export function playbackOptionsOf(
   config: { force_mp3?: boolean; radio_force_mp3?: boolean; volume_normalize?: boolean },
-  extra?: { seekSeconds?: number; speed?: number },
+  extra?: { seekSeconds?: number; speed?: number; playSession?: string },
 ): PlaybackURLOptions {
   return {
     forceMp3: !!config.force_mp3,
@@ -40,6 +41,7 @@ export function playbackOptionsOf(
     normalize: !!config.volume_normalize,
     seekSeconds: extra?.seekSeconds,
     speed: extra?.speed,
+    playSession: extra?.playSession,
   };
 }
 
@@ -107,6 +109,7 @@ export class URLBuilder {
       : songUrl;
     const separator = playPath.includes('?') ? '&' : '?';
     let url = serverHost + playPath + separator + 'access_token=' + accessToken;
+    if (options?.playSession) url += '&play_session=' + encodeURIComponent(options.playSession);
     if (!radioForceMp3 && options?.forceMp3) {
       url += '&format=mp3';
     }

@@ -113,6 +113,8 @@ const RESUME_POSITION_TOLERANCE_SEC = 5;
  */
 /** 兜底探测轮询间隔 */
 const DURATION_PROBE_INTERVAL_MS = 5000;
+const PLAY_SESSION_PREFIX = Date.now().toString(36) + Math.random().toString(36).slice(2);
+let nextPlaySession = 0;
 /** position 须曾推进到该值（墙钟秒）以上，回零才算「播完」而非首播抖动/短暂 rebuffer */
 const LOOP_DETECT_MIN_ADVANCE_SEC = 10;
 /** position 落到该值以下视为回零（音箱从头重拉同一 URL） */
@@ -348,6 +350,7 @@ interface Song {
   bit_rate: number;
   sample_rate: number;
   is_live: boolean;
+  bypass_cache?: boolean;
   cache_hash?: string;
 }
 
@@ -1894,6 +1897,9 @@ export class PlaylistManager {
 
     const song = this.songs[this.currentIndex];
 
+    // Device duration belongs to the last stream. A fixed URL can contain different media on replay.
+    if (song.bypass_cache) song.duration = 0;
+
     // 已进入实际起播，先作废这首歌的旧预取，避免稍后超时污染正在播放的歌曲。
     this.prefetchRequests.delete(song.id);
 
@@ -1927,7 +1933,8 @@ export class PlaylistManager {
     const config = await this.configManager.getConfig();
 
     // 构造播放URL
-    const songURL = await URLBuilder.buildSongURL(song, playbackOptionsOf(config, { seekSeconds, speed: effectiveSpeed }));
+    const playSession = song.bypass_cache ? PLAY_SESSION_PREFIX + '-' + ++nextPlaySession : undefined;
+    const songURL = await URLBuilder.buildSongURL(song, playbackOptionsOf(config, { seekSeconds, speed: effectiveSpeed, playSession }));
     if (!songURL) {
       songloft.log.error('[PlaylistManager] Failed to build song URL: ' + song.title);
       return false;
@@ -2309,7 +2316,7 @@ export class PlaylistManager {
     if (nextIdx < 0 || nextIdx === this.currentIndex) return;
 
     const nextSong = this.songs[nextIdx];
-    if (!nextSong || !nextSong.url || this.isSongUnplayable(nextSong.id)) return;
+    if (!nextSong || !nextSong.url || nextSong.bypass_cache || this.isSongUnplayable(nextSong.id)) return;
     // 绝对外链（未经后端代理的远程直链）不走后端 ?prefetch=1 端点，跳过。
     if (nextSong.url.startsWith('http://') || nextSong.url.startsWith('https://')) return;
 
@@ -2976,28 +2983,48 @@ export class PlaylistManager {
    * 兜底：设备不上报流长(#60) → 跟踪 position，曾推进到阈值以上又落回近 0 即视为
    *   音箱重拉同一 URL（自然播完），直接触发 onSongFinished 推进队列。
    */
-  private async probeDeviceDuration(): Promise<void> {
+  private async probeDeviceDuration(sourceProbed = false): Promise<void> {
     if (this.state !== 'playing') return;
     const indexAtCheck = this.currentIndex;
     const generationAtCheck = this.checkTimerGeneration;
     const speed = this.playbackSpeed;
+    const isCurrent = () => this.state === 'playing' && this.currentIndex === indexAtCheck &&
+      this.checkTimerGeneration === generationAtCheck;
 
     try {
       const st = await this.minaService.getPlayState(this.accountId, this.deviceId);
       // 探测期间状态已变化（暂停/切歌/停止）：交给那次操作处理，这里不再插手
-      if (this.state !== 'playing' || this.currentIndex !== indexAtCheck || this.checkTimerGeneration !== generationAtCheck) return;
+      if (!isCurrent()) return;
       const song = this.getCurrentSong();
       if (!song) return;
       this.recordDevicePosition(st);
 
       // 优先路径：拿到设备上报的流长，据此注册正常切歌定时器
-      if (st.status === 1 && st.duration > 0) {
+      if (st.status === 1 && Number.isFinite(st.duration) && st.duration > 0) {
         const effectiveDuration = st.duration * speed + this.streamSeekOffsetSec;
         song.duration = effectiveDuration; // 写回内存歌曲，使 getPosition/matchDeviceStream/getStatus 一致
         const deviceSongPos = st.position * speed + this.streamSeekOffsetSec;
         songloft.log.info(`[PlaylistManager] Duration probed from device: songDuration=${effectiveDuration.toFixed(1)}s streamLen=${st.duration}s pos=${st.position}s`);
         this.resetAutoNextTimer(deviceSongPos, st.hasPosition); // 内部 stopCheckTimer 会清掉本探测，注册 checkTimer
         return;
+      }
+
+      if (song.bypass_cache && !sourceProbed &&
+        (st.status === 1 || (this.playbackConfirmed && this.isBlindIdleState(st)))) {
+        sourceProbed = true;
+        const sampledAt = Date.now();
+        const result = await callHostAPI<{ duration: number }>(
+          'GET', `/api/v1/songs/${song.id}/playback-duration`, undefined, { timeoutMs: 5000 });
+        if (!isCurrent()) return;
+        const duration = result?.duration ?? 0;
+        if (Number.isFinite(duration) && duration > 0) {
+          song.duration = duration;
+          const elapsed = (Date.now() - sampledAt) / 1000;
+          const position = st.hasPosition && Number.isFinite(st.position) && st.position >= 0
+            ? (st.position + elapsed) * speed + this.streamSeekOffsetSec : undefined;
+          this.resetAutoNextTimer(position, position !== undefined);
+          return;
+        }
       }
 
       // 兜底路径：设备不上报流长，用「循环回零」判定自然播完
@@ -3017,10 +3044,10 @@ export class PlaylistManager {
       songloft.log.warn('[PlaylistManager] duration probe query failed: ' + String(e));
     }
 
-    if (this.state !== 'playing' || this.currentIndex !== indexAtCheck || this.checkTimerGeneration !== generationAtCheck) return;
+    if (!isCurrent()) return;
     this.durationProbeTimer = setTimeout(() => {
       this.durationProbeTimer = null;
-      this.probeDeviceDuration().catch(e => {
+      this.probeDeviceDuration(sourceProbed).catch(e => {
         songloft.log.warn('[PlaylistManager] duration probe error: ' + String(e));
       });
     }, DURATION_PROBE_INTERVAL_MS);
