@@ -26,10 +26,14 @@ External song searches first collapse consecutive whitespace in the keyword and 
 
 ## Testing the Model Connection
 
-The conversation model card focuses on the model, web search, and test actions. Connection mode and custom headers are under advanced settings; ordinary connections need no changes. Enabling search for a custom service selects Responses mode for the current draft when necessary. Advanced settings retain manual selection. A saved search preference incompatible with the current mode offers an action to enable the search connection.
+The conversation model card focuses on the model, web search, and test actions. Connection mode, custom headers, and the custom request body are under advanced settings. Enabling search for a custom service selects Responses mode for the current draft when necessary. Advanced settings retain manual selection. A saved search preference incompatible with the current mode offers an action to enable the search connection.
 
-- **Test connection** sends one short prompt using the draft URL, key, model, and headers, without enabling search tools.
+- **Test connection** sends one short prompt using the draft connection and request parameters, without enabling search tools.
 - **Test web search** is available when search is enabled and sends a real-time question. Only a successful Responses result containing a completed `web_search_call` is labeled as having received a search completion record. An answer without that record is labeled as unconfirmed. Model Studio Chat Completions search metadata is currently not parsed, so a normal reply cannot be labeled as confirmed search.
+
+Enter parameters supported by the selected model and API in the custom request body (JSON object) field. For example, an API that supports `think` accepts `{"think": false}`. Other APIs may use `{"enable_thinking": false}` or `{"reasoning": {"effort": "none"}}`. Check your model's API documentation for the supported format. Use **Test connection** to try the draft, then save to apply it to voice and text questions. Clear the field and save to restore the defaults.
+
+This works with shared and independent connections. The plugin merges fields into the top level of the request body and supports booleans, numbers, and nested objects. An explicit `enable_thinking` takes precedence over the plugin's automatic setting. The plugin reserves fields for model selection, conversation content, streaming, output limits, server-side sessions, and search tools. The setting applies to questions and connection tests only.
 
 Tests require neither saving nor enabling AI chat or selecting a speaker. They do not interrupt playback or write history, preferences, or configuration. Model/search charges may apply. Results apply only to the tested connection: related edits clear them, and late results after navigation are discarded. Failures suggest checks for URLs/modes, key permissions, or timeouts. Apply edits separately with Save settings.
 
@@ -54,7 +58,7 @@ Select `Chat Completions` or `Responses` under the conversation model settings. 
 - **Chat Completions** calls `<API URL>/chat/completions` for existing OpenAI-compatible services. Search sends `enable_search: true` only to official DashScope endpoints (including international and US endpoints) and workspace addresses under `*.maas.aliyuncs.com`. For other addresses, the search switch is disabled and its preference is retained.
 - **Responses** calls `<API URL>/responses`, including custom addresses. Enter a versioned base URL such as `https://example.com/v1` or Ark's `https://ark.cn-beijing.volces.com/api/v3`, rather than a full endpoint. Search adds `tools: [{"type":"web_search"}]`; disabling it omits the tools. The provider, model, and gateway must support Responses and its server-side search tool. Chat Completions or a standalone search endpoint alone is insufficient.
 
-Search defaults to off and applies only to conversation, never summaries, memory extraction, or command analysis. It allows the model to search when needed; it neither guarantees a search on each turn nor treats a tool declaration as proof of successful search. Additional charges may apply; consult your provider's documentation, including [Model Studio](https://help.aliyun.com/en/model-studio/web-search). Responses retains provider-default thinking behavior instead of copying the DashScope Chat Completions non-thinking parameter. Output-token caps are 8,192 for conversation and 4,096 for background requests, allowing for reasoning and tool processing that may count against the output budget; reaching the cap surfaces a truncation error.
+Search defaults to off and applies only to conversation, never summaries, memory extraction, or command analysis. It allows the model to search when needed; it neither guarantees a search on each turn nor treats a tool declaration as proof of successful search. Additional charges may apply; consult your provider's documentation, including [Model Studio](https://help.aliyun.com/en/model-studio/web-search). Responses defaults to the provider's thinking settings. Output-token caps are 8,192 for conversation and 4,096 for background requests, allowing for reasoning and tool processing that may count against the output budget; reaching the cap surfaces a truncation error.
 
 Both protocols share the existing timeout (up to 30 seconds), streaming transport, bounded queues, and cancellation. Unsupported endpoints, search errors, and timeouts surface as errors without switching protocols or retrying ordinary chat, preventing duplicate charges and misleading real-time answers. Responses streams require `response.completed`; failure, truncation, text-done events alone, or disconnects cannot complete a turn. Partial text remains available but is excluded from successful context and speech. A final completed response with text also works without delta events.
 
@@ -96,7 +100,7 @@ All paths below are relative to `/api/v1/jsplugin/miot` and require a host JWT. 
 
 | Method and path | Purpose |
 |---|---|
-| `GET/PUT /chat/config` | Read or partially update chat configuration; disabled by default |
+| `GET/PUT /chat/config` | Read or partially update chat configuration. Disabled by default. Pass `{}` in the optional `custom_body` object to clear it |
 | `GET /chat/capabilities` | Report incremental HTTP availability (`streaming`) |
 | `POST /chat/test-connection` | `{config: draft chat config, search?: boolean}`; no persistence or device operations; returns `{connected, search: not_requested/unconfirmed/completed}`, or an error on failure |
 | `GET /chat/models` | List models using the effective chat connection |

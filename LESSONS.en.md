@@ -10,6 +10,12 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Run both full suites after adding runtime dependencies to configuration
+
+- For [songloft-org/songloft#630](https://github.com/songloft-org/songloft/issues/630), the first request-body changes on plugin baseline `ccfaee1` passed targeted tests and type checks. The full suites reported `unexpected dependency` and `parseAIRequestBody is not defined`. Some tests transpile source files and supply dependencies explicitly, so type checks cannot detect missing imports in those fixtures.
+- Playback tests use the shared loader for the actual chat configuration module. Frontend state tests supply the actual parser and configuration default. All 1,602 plugin tests and 160 frontend tests passed on Linux x86_64 with Node 22.17.1. Seen 1× (2026-12-11).
+- Integrating upstream commit `a7268dd` on the same date reproduced five release test failures. When renaming storage keys for Windows, update fixtures that seed old or corrupt payloads directly. The release workflow validates older commits in order, so passing tests on a later commit establish only that commit's result. [Earlier release logs](https://github.com/songloft-org/songloft-plugin-miot/actions/runs/48294288644)
+
 ### Verify both saving and routing intercom commands
 
 - The voice-command endpoint at `340aca2` saved and returned custom phrases, while intercom only recognized the built-in phrases. Read enabled aliases before dispatching to the ordinary voice engine and preserve the built-in phrases.

@@ -800,7 +800,7 @@ for (const api of ['music', 'url']) {
       for (const idleStatus of [0, 3]) {
         test(`issue 533 integrated: monitor to dispatcher to ${api}, statusPage=${statusPage}, speed=${speed}, idle=${idleStatus}`, async () => {
           await withClock(async h => {
-            const chatTypes = loadSource('../src/chat/types.ts', { '../utils/ai_headers': loadSource('../src/utils/ai_headers.ts', {}) });
+            const chatTypes = loadDependency('../src/chat/types.ts');
             const { VoiceDispatcher } = loadSource('../src/voicecmd/dispatcher.ts', { '../chat/types': chatTypes, '../conversation/query': conversation });
             const { PlaybackCoordinator } = loadSource('../src/playback/coordinator.ts', { '../chat/types': chatTypes });
             const { ConversationMonitor } = loadSource('../src/conversation/monitor.ts', { '../utils/debug': { isDebugLog: () => false } });
@@ -4119,7 +4119,7 @@ test('active chat detects volume controls without enabling the music engine', as
 
 test('DLNA takeover invalidates pending voice analysis before it can replace the cast', async () => {
   await withClock(async () => {
-    const chatTypes = loadSource('../src/chat/types.ts', { '../utils/ai_headers': loadSource('../src/utils/ai_headers.ts', {}) });
+    const chatTypes = loadDependency('../src/chat/types.ts');
     const { VoiceDispatcher } = loadSource('../src/voicecmd/dispatcher.ts', { '../chat/types': chatTypes, '../conversation/query': conversation });
     const { PlaybackCoordinator } = loadSource('../src/playback/coordinator.ts', { '../chat/types': chatTypes });
     const { manager } = player(), wait = deferred(), calls = [];

@@ -42,6 +42,7 @@ import SlButton from '../../ui/SlButton.tsx';
 import SlSelect from '../../ui/SlSelect.tsx';
 import SlDisclosure from '../../ui/SlDisclosure.tsx';
 import AIHeadersField from '../../ui/AIHeadersField.tsx';
+import { parseAIRequestBody } from '../../../../src/utils/ai_body';
 import { parseAIHeaders } from '../../../../src/utils/ai_headers';
 const pageState = {
   name: 'ChatSettings',
@@ -53,6 +54,12 @@ const pageState = {
     const triggers = ref(config.trigger_words.join('、'));
     const customHeaders = ref(
       JSON.stringify(config.custom_headers || {}, null, 2),
+    );
+    const customBody = ref('');
+    const savedBodyText = computed(() =>
+      Object.keys(config.custom_body).length
+        ? JSON.stringify(config.custom_body, null, 2)
+        : '',
     );
     const connectionTest = ref<
       | (ConnectionTestResult & {
@@ -108,6 +115,7 @@ const pageState = {
         timeout: config.timeout,
         api_protocol: config.api_protocol,
         customHeaders: customHeaders.value,
+        customBody: customBody.value,
         web_search_enabled: config.web_search_enabled,
         shared:
           config.connection === 'analysis'
@@ -136,6 +144,7 @@ const pageState = {
             config.connection === 'independent'
               ? parseAIHeaders(customHeaders.value)
               : config.custom_headers,
+          custom_body: parseAIRequestBody(customBody.value),
         };
         const result = await post<ConnectionTestResult>(
           '/chat/test-connection',
@@ -164,7 +173,8 @@ const pageState = {
             .filter(Boolean),
         }) !== savedConfig.value ||
           customHeaders.value !==
-            JSON.stringify(config.custom_headers || {}, null, 2)),
+            JSON.stringify(config.custom_headers || {}, null, 2) ||
+          customBody.value !== savedBodyText.value),
     );
     function setContextEnabled(enabled: boolean) {
       if (!enabled && config.context_turns > 0)
@@ -248,13 +258,19 @@ const pageState = {
       memories.value = m.memories;
     }
     async function save() {
+      const bodyDraft = customBody.value;
+      const custom_body = parseAIRequestBody(bodyDraft);
       if (config.connection === 'independent')
         config.custom_headers = parseAIHeaders(customHeaders.value);
       config.trigger_words = triggers.value
         .split(/[、,，\n]/)
         .map((v) => v.trim())
         .filter(Boolean);
-      Object.assign(config, await put<ChatConfig>('/chat/config', config));
+      Object.assign(
+        config,
+        await put<ChatConfig>('/chat/config', { ...config, custom_body }),
+      );
+      if (customBody.value === bodyDraft) customBody.value = savedBodyText.value;
       customHeaders.value = JSON.stringify(
         config.custom_headers || {},
         null,
@@ -369,6 +385,7 @@ const pageState = {
           null,
           2,
         );
+        customBody.value = savedBodyText.value;
         savedConfig.value = JSON.stringify(config);
         lastContextTurns.value = config.context_turns || 3;
         loaded.value = true;
@@ -394,6 +411,7 @@ const pageState = {
       config,
       triggers,
       customHeaders,
+      customBody,
       connectionTest,
       connectionTesting,
       get testVersion() {
@@ -955,7 +973,7 @@ export default function ChatSettings(props: any) {
             ) : null}
             <SlDisclosure
               title="高级设置"
-              description="连接方式、自定义请求头、角色与其他选项"
+              description="连接方式、自定义请求头与请求体、角色与其他选项"
             >
               <NativeView className="chat-field">
                 <text>连接方式</text>
@@ -989,6 +1007,18 @@ export default function ChatSettings(props: any) {
                   label="问答自定义请求头"
                 ></AIHeadersField>
               ) : null}
+              <NativeView className="chat-field">
+                <text>问答自定义请求体（JSON 对象）</text>
+                <SlTextArea
+                  modelValue={vm.customBody}
+                  onUpdateModelValue={(value: string) => {
+                    vm.customBody = value;
+                  }}
+                  disabled={!vm.loaded}
+                  placeholder={'{"think": false}'}
+                />
+                <text>填写模型接口支持的参数。留空使用默认设置。</text>
+              </NativeView>
               <NativeView className="chat-field">
                 <text>请求超时（1–30 秒）</text>
                 <SlInput

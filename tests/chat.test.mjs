@@ -24,7 +24,7 @@ const cfg = { ...DEFAULT_CHAT_CONFIG, enabled: true, waiting_feedback: false, me
 const turn = (id, user = '你好', phase = 'completed') => ({ id, user, assistant: '你好！', phase, created_at: Date.now() });
 test('chat defaults preserve old feature flags and analysis connection remains independent', () => {
   assert.equal(DEFAULT_CHAT_CONFIG.enabled, false);
-  assert.deepEqual(chatConnection(cfg, { enabled: false, api_url: 'https://a/v1', api_key: 'secret', model: 'analysis', timeout: 6 }), { enabled: true, api_protocol: 'chat_completions', api_url: 'https://a/v1', api_key: 'secret', model: 'analysis', timeout: 30 });
+  assert.deepEqual(chatConnection(cfg, { enabled: false, api_url: 'https://a/v1', api_key: 'secret', model: 'analysis', timeout: 6 }), { enabled: true, api_protocol: 'chat_completions', api_url: 'https://a/v1', api_key: 'secret', custom_body: {}, model: 'analysis', timeout: 30 });
   assert.equal(chatConnection({ ...cfg, model: 'chat' }, { model: 'analysis' }).model, 'chat');
   for (const bad of [{ timeout: 31 }, { timeout: NaN }, { followup_seconds: -1 }, { enabled: 'true' }, { trigger_words: [''] }, { connection: 'bad' }, { api_url: 'file:///tmp/a' }, { system_prompt: '' }])
     assert.throws(() => validateChatConfig(bad));
@@ -35,9 +35,9 @@ test('chat config concurrent partial writes are serialized and corrupt data is p
   const value = await manager.getChatConfig();
   assert.equal(value.enabled, true);
   assert.equal(value.model, 'separate');
-  values.set('chat_config:v1', '{broken');
+  values.set('chat_config_v1', '{broken');
   await assert.rejects(manager.getChatConfig(), /损坏/);
-  assert.equal(values.get('chat_config:v1'), '{broken');
+  assert.equal(values.get('chat_config_v1'), '{broken');
 });
 test('memory keeps device scopes separate and serializes concurrent mutations', async (t) => {
   storageHarness(t);
@@ -78,9 +78,9 @@ test('context excludes cancelled turns, honors reset, and retrieves relevant pre
 });
 test('corrupt storage never gets overwritten', async (t) => {
   const values = storageHarness(t);
-  values.set('chat:v1:a', 'broken');
+  values.set('chat_v1_a', 'broken');
   await assert.rejects(new ChatMemoryService().clear('a', 'all'), /损坏/);
-  assert.equal(values.get('chat:v1:a'), 'broken');
+  assert.equal(values.get('chat_v1_a'), 'broken');
 });
 test('history retention and request character budget stay bounded', async (t) => {
   storageHarness(t);

@@ -12,7 +12,7 @@ const config = { enabled: true, api_url: official, api_key: 'test-only', model: 
 test('search defaults off for fresh and existing configurations; partial saves preserve it', async t => {
   const { values } = storageOf(t), manager = new ConfigManager();
   assert.equal((await manager.getChatConfig()).web_search_enabled, false);
-  values.set('chat_config:v1', JSON.stringify({ model: 'old' }));
+  values.set('chat_config_v1', JSON.stringify({ model: 'old' }));
   assert.equal((await manager.getChatConfig()).web_search_enabled, false);
   assert.equal(readChatConfig({}).web_search_enabled, false);
   await manager.saveChatConfig({ web_search_enabled: true });

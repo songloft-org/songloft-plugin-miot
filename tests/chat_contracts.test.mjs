@@ -153,7 +153,7 @@ for (const result of ['valid', '401', '500', 'malformed', 'bad-json']) {
 test('memory migrates old checkpoints, prunes TTL, preserves snapshots and limits preferences', async (t) => {
   const { values } = storageOf(t), memory = new ChatMemoryService();
   const old = { version: 1, revision: 0, context_since: 0, summary: '', summary_sources: [], history: [turnOf('expired', { created_at: Date.now() - 31 * 86400000 })], memories: [{ id: 'm', content: '旧偏好', source_ids: ['old'], manual: false, created_at: 1, updated_at: 1 }] };
-  values.set('chat:v1:s', JSON.stringify(old));
+  values.set('chat_v1_s', JSON.stringify(old));
   assert.deepEqual((await memory.load('s')).extracted_sources, ['old']);
   await memory.saveTurn('s', turnOf('new'), configOf());
   const copy = await memory.load('s');

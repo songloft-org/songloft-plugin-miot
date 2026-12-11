@@ -5,6 +5,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import { loader } from '../../tests/chat_loader.mjs';
 const { parseAIHeaders } = loader()('../src/utils/ai_headers.ts');
+const { parseAIRequestBody } = loader()('../src/utils/ai_body.ts');
 const { isDashScopeEndpoint } = loader()('../src/utils/ai_url.ts');
 const deferred = () => {
   let resolve, reject;
@@ -76,6 +77,7 @@ test('history switch restores the selected turn count and one save persists inde
   let mount;
   const stored = {
     trigger_words: ['请问'],
+    custom_body: {},
     context_turns: 6,
     memory_enabled: false,
     summary_enabled: true,
@@ -148,10 +150,11 @@ function script(file, env, exports) {
   return new Function(
     'isDashScopeEndpoint',
     'parseAIHeaders',
+    'parseAIRequestBody',
     'input',
     ...Object.keys(env),
     js,
-  )(isDashScopeEndpoint, parseAIHeaders, {}, ...Object.values(env));
+  )(isDashScopeEndpoint, parseAIHeaders, parseAIRequestBody, {}, ...Object.values(env));
 }
 test('late HTTP chat status cannot overwrite a newer WebSocket status; old devices are ignored', async () => {
   const requests = [],
@@ -397,7 +400,7 @@ function pageOf(options = {}) {
   let unmount;
   const env = {
     state,
-    DEFAULT_CHAT_CONFIG: { trigger_words: ['请问'], system_prompt: '角色' },
+    DEFAULT_CHAT_CONFIG: { trigger_words: ['请问'], system_prompt: '角色', custom_body: {} },
     reactive: (value) => value,
     ref: (value) => ({ value }),
     computed: (fn) => ({
@@ -421,7 +424,7 @@ function pageOf(options = {}) {
           : { memories: [{ id: 'm', content: '来自服务器' }] }),
     put: async (path, value) => {
       calls.push([path, structuredClone(value)]);
-      return value;
+      return options.put ? options.put(value) : value;
     },
     post: options.post || (async (...args) => calls.push(args)),
     del: async (path) => calls.push(path),
@@ -431,7 +434,7 @@ function pageOf(options = {}) {
   const page = script(
     'views/settings/ChatSettings.vue',
     env,
-    'action, safeAction, refresh, refreshSafely, clear, removeTurn, save, submit, config, triggers, history, memories, memoryDrafts, busy, error, refreshError, loaded, question, speak, webSearchAvailable, customHeaders, dirty, setWebSearch, testConnection, connectionTest, connectionIdentity',
+    'action, safeAction, refresh, refreshSafely, clear, removeTurn, save, submit, config, triggers, history, memories, memoryDrafts, busy, error, refreshError, loaded, question, speak, webSearchAvailable, customHeaders, customBody, dirty, setWebSearch, testConnection, connectionTest, connectionIdentity',
   );
   return {
     ...page,
@@ -491,6 +494,19 @@ test('save sends normalized triggers and action blocks duplicate submissions, re
   assert.equal(h.error.value, '保存失败');
   assert.equal(h.busy.value, false);
   assert.ok(h.notifications.some((value) => value[1] === 'error'));
+});
+test('saving the request body preserves edits made while the previous draft saves', async () => {
+  const reply = deferred();
+  const h = pageOf({ put: () => reply.promise });
+  h.loaded.value = true;
+  h.customBody.value = '{"think": false}';
+  const saving = h.save();
+  h.customBody.value = '{"temperature": 0.5}';
+  reply.resolve(h.calls[0][1]);
+  await saving;
+  assert.deepEqual(h.config.custom_body, { think: false });
+  assert.equal(h.customBody.value, '{"temperature": 0.5}');
+  assert.equal(h.dirty.value, true);
 });
 test('memory edit drafts survive status-triggered refresh; device change clears drafts and data', async () => {
   const h = pageOf();
@@ -659,9 +675,11 @@ for (const search of [false, true])
       h.config.connection = 'independent';
       h.config.model = 'unsaved-model';
       h.customHeaders.value = '{"x-session":"draft-session"}';
+      h.customBody.value = '{"think":false}';
       await h.testConnection(search);
       assert.equal(requests[0][0], '/chat/test-connection');
       assert.equal(requests[0][1].config.model, 'unsaved-model');
+      assert.deepEqual(requests[0][1].config.custom_body, { think: false });
       assert.equal(
         requests[0][1].config.custom_headers['x-session'],
         'draft-session',
