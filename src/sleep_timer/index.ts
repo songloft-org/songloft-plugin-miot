@@ -130,7 +130,7 @@ export class SleepTimer {
  * 中文数字转阿拉伯数字（覆盖语音识别常见输出）
  * 支持 1-9999 范围：个/十/百/千位组合，如 "三百"、"五百二十"、"一千二百三十"。
  */
-function chineseToNumber(text: string): string {
+export function chineseToNumber(text: string): string {
   const digitMap: Record<string, number> = {
     '零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
     '五': 5, '六': 6, '七': 7, '八': 8, '九': 9,

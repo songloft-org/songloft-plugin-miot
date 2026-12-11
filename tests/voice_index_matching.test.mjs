@@ -325,40 +325,42 @@ test('built-in stop does not intercept an enabled search command', async () => {
   ]);
 });
 
+async function createPlaylistEngine(t, playlists) {
+  const previousHost = globalThis.songloft;
+  t.after(() => { globalThis.songloft = previousHost; });
+  const warnings = [];
+  const speech = [];
+  const plays = [];
+  globalThis.songloft = {
+    log: { info() { }, warn: line => warnings.push(line), error() { } },
+    playlists: { list: async () => playlists, getSongs: async () => [] },
+    songs: { list: async () => [] },
+  };
+  const index = new IndexingManager();
+  assert.equal((await index.refresh()).success, true);
+  assert.equal(await index.waitForPlaylistCache(), true);
+  const { engine, actions } = createEngine();
+  engine.indexingManager = index;
+  delete engine.executePlayPlaylist;
+  engine.playlistManagerMap.getOrCreate = async () => ({
+    prepareForNewPlayback() { },
+    getPrimary: () => ({ account_id: 'account', device_id: 'speaker' }),
+    setAnnounceOnSongChange() { },
+    play: async (...args) => { plays.push(args); return true; },
+  });
+  engine.minaService = {
+    stopPlay: async () => true,
+    textToSpeech: async (_account, _device, text) => { speech.push(text); },
+  };
+  return { engine, actions, warnings, speech, plays };
+}
+
 for (const name of ['继续听', '取消收藏歌曲', '不存在的歌单']) {
   test(`playlist voice request uses the real index and playback handler: ${name}`, async t => {
-    const previousHost = globalThis.songloft;
-    t.after(() => { globalThis.songloft = previousHost; });
-    const warnings = [];
-    const speech = [];
-    const plays = [];
-    globalThis.songloft = {
-      log: { info() { }, warn: line => warnings.push(line), error() { } },
-      playlists: {
-        list: async () => [
-          { id: 7, name: '继续听', song_count: 3 },
-          { id: 8, name: '取消收藏歌曲', song_count: 4 },
-        ],
-        getSongs: async () => [],
-      },
-      songs: { list: async () => [] },
-    };
-    const index = new IndexingManager();
-    assert.equal((await index.refresh()).success, true);
-    assert.equal(await index.waitForPlaylistCache(), true);
-    const { engine, actions } = createEngine();
-    engine.indexingManager = index;
-    delete engine.executePlayPlaylist;
-    engine.playlistManagerMap.getOrCreate = async () => ({
-      prepareForNewPlayback() { },
-      getPrimary: () => ({ account_id: 'account', device_id: 'speaker' }),
-      setAnnounceOnSongChange() { },
-      play: async (...args) => { plays.push(args); return true; },
-    });
-    engine.minaService = {
-      stopPlay: async () => true,
-      textToSpeech: async (_account, _device, text) => { speech.push(text); },
-    };
+    const { engine, actions, warnings, speech, plays } = await createPlaylistEngine(t, [
+      { id: 7, name: '继续听', song_count: 3 },
+      { id: 8, name: '取消收藏歌曲', song_count: 4 },
+    ]);
     await handleQuery(engine, `播放歌单${name}`);
     assert.deepEqual(actions, []);
     if (name === '不存在的歌单') {
@@ -371,3 +373,94 @@ for (const name of ['继续听', '取消收藏歌曲', '不存在的歌单']) {
     }
   });
 }
+
+test('numbered story playlists use the complete number in voice playback and command testing', async t => {
+  const volumeTen = '10_米小圈上学记十-小顽皮和老顽童';
+  const volumeSixteen = '16_米小圈上学记十六-遇见猫先生';
+  const { engine, plays, speech } = await createPlaylistEngine(t, [
+    { id: 16, name: volumeSixteen, song_count: 4 },
+    { id: 10, name: volumeTen, song_count: 3 },
+  ]);
+
+  await handleQuery(engine, '播放列表米小圈上学记十');
+  assert.deepEqual(plays, [[10, 0]]);
+  const result = await engine.testCommand('播放列表米小圈上学记十', 'speaker');
+  assert.deepEqual(result.search, { kind: 'playlist', found: true, detail: `${volumeTen}（3 首）` });
+  await handleQuery(engine, '播放列表米小圈上学记十六');
+  assert.deepEqual(plays, [[10, 0], [10, 0], [16, 0]]);
+  assert.deepEqual(speech, []);
+});
+
+test('a standalone playlist title ranks ahead of a shorter incidental substring', async t => {
+  const { engine, plays } = await createPlaylistEngine(t, [
+    { id: 25, name: '故事十周年', song_count: 4 },
+    { id: 10, name: '10_故事十-一段更长的副标题', song_count: 3 },
+  ]);
+
+  await handleQuery(engine, '播放列表故事十');
+  assert.deepEqual(plays, [[10, 0]]);
+  await handleQuery(engine, '播放列表故事十周年');
+  await handleQuery(engine, '播放列表十周年');
+  assert.deepEqual(plays, [[10, 0], [25, 0], [25, 0]]);
+});
+
+test('a longer volume number alone does not satisfy a numbered playlist request', async t => {
+  const { engine, plays, speech } = await createPlaylistEngine(t, [
+    { id: 16, name: '16_故事十六-遇见猫先生', song_count: 4 },
+    { id: 100, name: '100_童话集', song_count: 5 },
+  ]);
+
+  await handleQuery(engine, '播放歌单故事十');
+  const result = await engine.testCommand('播放歌单童话集 10', 'speaker');
+  assert.equal(result.search.found, false);
+  assert.deepEqual(plays, []);
+  assert.deepEqual(speech, ['未找到歌单：故事十', '未找到歌单：童话集 10']);
+});
+
+test('a numbered playlist request cannot use edit distance to substitute another episode', async t => {
+  const { engine, plays, speech } = await createPlaylistEngine(t, [
+    { id: 18, name: '故事十八', song_count: 4 },
+    { id: 19, name: '故事第十九集', song_count: 5 },
+    { id: 20, name: '17_故事二十-第十七集回顾', song_count: 6 },
+    { id: 21, name: '第十八集', song_count: 2 },
+  ]);
+
+  await handleQuery(engine, '播放列表故事十七');
+  const result = await engine.testCommand('播放列表故事第十七集。', 'speaker');
+  await handleQuery(engine, '播放列表第十七集');
+  assert.equal(result.search.found, false);
+  assert.deepEqual(plays, []);
+  assert.deepEqual(speech, ['未找到歌单：故事十七', '未找到歌单：故事第十七集。', '未找到歌单：第十七集']);
+});
+
+test('playlist episode numbers match across spoken and written formats', async t => {
+  const volumeSeventeen = '17_童话故事第十七集-寻找森林里的朋友';
+  const { engine, plays, speech } = await createPlaylistEngine(t, [
+    { id: 18, name: '童话故事第18集', song_count: 4 },
+    { id: 17, name: volumeSeventeen, song_count: 3 },
+    { id: 105, name: '睡前故事105', song_count: 2 },
+    { id: 10, name: '10_儿童故事', song_count: 2 },
+  ]);
+
+  await handleQuery(engine, '播放列表童话故事第 １７ 集。');
+  const result = await engine.testCommand('播放列表童话故事17', 'speaker');
+  assert.deepEqual(result.search, { kind: 'playlist', found: true, detail: `${volumeSeventeen}（3 首）` });
+  await handleQuery(engine, '播放列表睡前故事一百零五');
+  await handleQuery(engine, '播放列表儿童故事 10');
+  assert.deepEqual(plays, [[17, 0], [17, 0], [105, 0], [10, 0]]);
+  assert.deepEqual(speech, []);
+});
+
+test('playlist episode checks handle title separators and preserve literal weekday names', async t => {
+  const { engine, plays, speech } = await createPlaylistEngine(t, [
+    { id: 18, name: '冒险故事：第十八集', song_count: 4 },
+    { id: 19, name: '冒险故事-19', song_count: 3 },
+    { id: 1, name: '周一摇滚', song_count: 2 },
+  ]);
+
+  await handleQuery(engine, '播放列表冒险故事：第十七集');
+  await handleQuery(engine, '播放列表冒险故事：第19集');
+  await handleQuery(engine, '播放列表周一');
+  assert.deepEqual(plays, [[19, 0], [1, 0]]);
+  assert.deepEqual(speech, ['未找到歌单：冒险故事：第十七集']);
+});

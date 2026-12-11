@@ -10,6 +10,12 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Score playlists using title boundaries and complete numbers
+
+- Reproduced [songloft-org/songloft-plugin-miot#162](https://github.com/songloft-org/songloft-plugin-miot/issues/162) on plugin baseline `8a7bda8`. A request for volume ten also scored volume sixteen as a substring match and ranked it first because its full playlist name was shorter.
+- Rank exact names first, followed by title phrases bounded by separators or the ends of the name, ordinary substrings, and edit distance. Score partial number matches zero and use the strongest occurrence when a term appears more than once. The regressions use the voice handler and command test entry points to check the playback ID, preview, and no-match response. The first fix checked only number boundaries and still ranked the shorter “故事十周年” first for “故事十”. The title phrase regression covers that case. Physical speaker Not run. Seen 1× (2026-12-11).
+- Follow-up regressions showed that edit distance could still select a different episode and that numeral formats influenced ranking when candidates mixed forms such as “第十七集” and “第18集”. Normalize and compare explicit episode numbers before scoring titles. A number in the main title takes precedence over a sort prefix or a number in the subtitle. Exercise missing episodes, numeral formats, title-to-episode separators, sort prefixes, and an ordinary match such as “周一” for “周一摇滚” through voice playback and the command test entry point. The Seen count stays the same.
+
 ### Clear the last measured duration before replaying a fixed-link track
 
 - In the isolated [songloft-org/songloft#629](https://github.com/songloft-org/songloft/issues/629) regression, plugin baseline `0c4a27e` measured 32 seconds and kept that value on the queue entry when replaying the same song.

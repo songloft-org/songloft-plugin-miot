@@ -8,6 +8,7 @@ import { VoiceSongIndex, type VoiceIndexEntry, type VoiceTrack } from './voice_i
 import { segmentQuery, toPinyin } from './segmenter';
 import { traditionalToSimplifiedMap } from '../data/traditional-to-simplified-map';
 import { allSongsPlaylist, ALL_SONGS_PLAYLIST_NAME, isAllSongsPlaylist, loadAllSongs } from '../player/library_playlist';
+import { chineseToNumber } from '../sleep_timer/index';
 
 // ===== 类型定义 =====
 
@@ -189,6 +190,102 @@ function fuzzyScoreLower(keywordLower: string, candidateLower: string): number {
   return 0;
 }
 
+const PLAYLIST_NUMBER_CHAR = /[0-9０-９〇零一二两兩三四五六七八九十百千万萬亿億]/;
+const PLAYLIST_TITLE_PUNCTUATION = /[_\-‐‑–—.．。!?！？:：,，、/()[\]（）【】《》]/;
+const PLAYLIST_EPISODE_SUFFIX = new RegExp(`(?:第\\s*)?(${PLAYLIST_NUMBER_CHAR.source}+)\\s*([集章节卷部季册回期话話])?$`);
+
+type PlaylistSubstringMatch = 'none' | 'partial_number' | 'substring' | 'title_part';
+
+interface NumberedPlaylistTitle {
+  title: string;
+  number: string;
+  unit?: string;
+}
+
+function isPlaylistTitleBoundary(char: string): boolean {
+  return !char || /\s/.test(char) || PLAYLIST_TITLE_PUNCTUATION.test(char);
+}
+
+/** 区分独立标题片段、普通包含和截断数字的包含。 */
+function classifyPlaylistSubstring(text: string, term: string): PlaylistSubstringMatch {
+  if (!term) return 'none';
+  const startsWithNumber = PLAYLIST_NUMBER_CHAR.test(term[0] ?? '');
+  const endsWithNumber = PLAYLIST_NUMBER_CHAR.test(term[term.length - 1] ?? '');
+  let match: PlaylistSubstringMatch = 'none';
+  for (let offset = text.indexOf(term); offset >= 0; offset = text.indexOf(term, offset + 1)) {
+    const before = text[offset - 1] ?? '';
+    const after = text[offset + term.length] ?? '';
+    if ((startsWithNumber && PLAYLIST_NUMBER_CHAR.test(before)) || (endsWithNumber && PLAYLIST_NUMBER_CHAR.test(after))) {
+      if (match === 'none') match = 'partial_number';
+      continue;
+    }
+    if (isPlaylistTitleBoundary(before) && isPlaylistTitleBoundary(after)) {
+      return 'title_part';
+    }
+    match = 'substring';
+  }
+  return match;
+}
+
+function scorePlaylistName(keyword: string, candidate: string): number {
+  const match = classifyPlaylistSubstring(candidate, keyword);
+  if (match === 'partial_number' || (match === 'none' && classifyPlaylistSubstring(keyword, candidate) === 'partial_number')) {
+    return 0;
+  }
+  const score = fuzzyScoreLower(keyword, candidate);
+  // 独立标题片段高于普通包含（50+），低于全名精确匹配（100）。
+  return match === 'title_part' && candidate !== keyword ? score + 25 : score;
+}
+
+function normalizePlaylistNumber(text: string): string | null {
+  const normalized = text.normalize('NFKC').replace(/〇/g, '零').replace(/兩/g, '两');
+  const digits = /\d/.test(normalized) ? normalized : chineseToNumber(normalized);
+  return /^\d+$/.test(digits) ? digits.replace(/^0+(?=\d)/, '') : null;
+}
+
+/** 从「故事17」「故事第十七集」或带「第」的独立编号提取集号。 */
+function parseNumberedPlaylistTitle(part: string): NumberedPlaylistTitle | null {
+  const match = PLAYLIST_EPISODE_SUFFIX.exec(part);
+  if (!match) return null;
+  const title = part.slice(0, match.index).trimEnd();
+  if (!title && !part.startsWith('第')) return null;
+  const number = normalizePlaylistNumber(match[1]);
+  return number === null ? null : { title, number, unit: match[2] };
+}
+
+function getNumberedPlaylistTitle(name: string): NumberedPlaylistTitle | null {
+  const parts = name.split(PLAYLIST_TITLE_PUNCTUATION).map(part => part.trim()).filter(Boolean);
+  // 正文编号优先于「17_」这类排序前缀，副标题里的编号不能覆盖正文。
+  for (const [index, part] of parts.entries()) {
+    const episode = parseNumberedPlaylistTitle(part);
+    if (episode?.title) return episode;
+    const previousTitle = parts[index - 1];
+    if (previousTitle && normalizePlaylistNumber(previousTitle) === null) {
+      // 「故事：第17集」和「故事-17」的分隔符位于标题与集号之间。
+      const separatedEpisode = episode ?? parseNumberedPlaylistTitle(`第${part}`);
+      if (separatedEpisode?.title === '') return { ...separatedEpisode, title: previousTitle };
+    }
+    if (episode) return episode;
+  }
+  const [prefix, title] = parts;
+  const number = title ? normalizePlaylistNumber(prefix) : null;
+  return number === null ? null : { title, number };
+}
+
+function scoreNumberedPlaylistName(query: string, requested: NumberedPlaylistTitle, candidate: string): number {
+  if (query === candidate) return 100;
+  const episode = getNumberedPlaylistTitle(candidate);
+  if (!episode) {
+    // 保留「周一」搜「周一摇滚」这类完整字面命中，编辑距离不能猜集号。
+    return candidate.includes(query) ? scorePlaylistName(query, candidate) : 0;
+  }
+  if (requested.number !== episode.number) return 0;
+  if (requested.unit && episode.unit && requested.unit !== episode.unit) return 0;
+  const score = requested.title ? scorePlaylistName(requested.title, episode.title) : 100;
+  // 集号核对通过后按正文匹配度排序。带前缀、后缀或口语数字的正文命中属于独立标题匹配。
+  return score === 100 ? 75 + 1 / Array.from(candidate).length : score;
+}
+
 /**
  * 对候选列表进行模糊搜索，支持分词（空格分隔的所有词都需匹配）
  * 返回按得分降序排列的匹配结果
@@ -199,6 +296,7 @@ function fuzzySearchList<T>(
   getText: (item: T) => string,
   limit: number,
   normalizeText: (text: string) => string = text => text.toLowerCase(),
+  scoreMatch: (keyword: string, candidate: string) => number = fuzzyScoreLower,
 ): T[] {
   if (!query || items.length === 0) return [];
 
@@ -216,7 +314,7 @@ function fuzzySearchList<T>(
 
     if (terms.length === 1) {
       // 单词直接评分
-      const score = fuzzyScoreLower(normalizeText(terms[0]), textLower);
+      const score = scoreMatch(normalizeText(terms[0]), textLower);
       if (score > 0) {
         scored.push({ item, score });
       }
@@ -231,7 +329,7 @@ function fuzzySearchList<T>(
           allMatch = false;
           break;
         }
-        const s = fuzzyScoreLower(termLower, textLower);
+        const s = scoreMatch(termLower, textLower);
         if (s < minScore) minScore = s;
       }
 
@@ -854,7 +952,7 @@ export class IndexingManager {
 
   /**
    * 模糊搜索歌单（用于语音口令匹配）
-   * 按匹配度排序：精确匹配 > 开头匹配 > 包含匹配
+   * 按匹配度排序：全名精确匹配 > 独立标题片段 > 普通包含 > 编辑距离
    * @param query - 搜索关键词
    * @returns 最多10个匹配结果
    */
@@ -865,11 +963,23 @@ export class IndexingManager {
     if (!query || !query.trim()) {
       return this.playlists.slice(0, MAX_SEARCH_RESULTS);
     }
+    const name = query.trim().toLowerCase();
+    const episode = getNumberedPlaylistTitle(name);
+    if (episode) {
+      return this.playlists
+        .map(item => ({ item, score: scoreNumberedPlaylistName(name, episode, item.nameLower) }))
+        .filter(result => result.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, MAX_SEARCH_RESULTS)
+        .map(result => result.item);
+    }
     return fuzzySearchList(
       query,
       this.playlists,
       pl => pl.name,
       MAX_SEARCH_RESULTS,
+      undefined,
+      scorePlaylistName,
     );
   }
 
