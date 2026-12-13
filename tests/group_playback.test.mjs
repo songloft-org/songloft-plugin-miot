@@ -361,6 +361,39 @@ test('K03 runs pause -> stop pre-stop before player_play_music', async () => {
   });
 });
 
+test('K03 keeps the old stream until the touchscreen lyrics lookup finishes', async () => {
+  await fixture(async h => {
+    const lookup = deferred();
+    h.service.getDeviceIdentity = async () => ({ hardware: 'K03' });
+    h.client.searchAudioId = () => lookup.promise;
+    const pending = h.service.playURL('account', 'K03', url, metadata);
+    await flush();
+    const beforeLookupFinished = actions(h.requests);
+
+    lookup.resolve('matched-audio-id');
+    assert.equal(await pending, true);
+    assert.deepEqual(beforeLookupFinished, []);
+    assert.deepEqual(actions(h.requests), ['pause', 'stop', 'player_play_music']);
+    assert.equal(h.requests.at(-1).message.startaudioid, 'matched-audio-id');
+  }, { touchscreen_lyrics_enabled: true });
+});
+
+test('K03 does not pre-stop when playback is cancelled during touchscreen lyrics lookup', async () => {
+  await fixture(async h => {
+    let current = true;
+    const lookup = deferred();
+    h.service.getDeviceIdentity = async () => ({ hardware: 'K03' });
+    h.client.searchAudioId = () => lookup.promise;
+    const pending = h.service.playURL('account', 'K03', url, metadata, () => current);
+    await flush();
+    current = false;
+
+    lookup.resolve('matched-audio-id');
+    assert.equal(await pending, false);
+    assert.deepEqual(actions(h.requests), []);
+  }, { touchscreen_lyrics_enabled: true });
+});
+
 test('K03 cancels cleanly during Music API pre-stop without dispatching playback', async () => {
   await fixture(async h => {
     let current = true;

@@ -186,7 +186,7 @@ export class MinaHTTPClient {
     return (await this.preparePlayByUrl(deviceId, url, hardware, disabledModels, keepLight, customAudioId, lyricsMode, current))();
   }
 
-  /** 先完成歌词搜索或直链预停；分组等待所有成员准备后，再一起调用返回的下发函数。 */
+  /** 先完成歌词搜索，再执行必要的预停；分组等待所有成员准备后统一下发。 */
   async preparePlayByUrl(deviceId: string, url: string, hardware = '', disabledModels?: string[], keepLight = false, customAudioId?: string, lyricsMode?: { enabled: boolean; songName?: string; metadata?: PlayMetadata }, current?: () => boolean): Promise<() => Promise<boolean>> {
     if (current?.() === false) return async () => false;
     const useMusicAPI = hardware ? needUsePlayMusicAPI(hardware, disabledModels) : false;
@@ -196,17 +196,17 @@ export class MinaHTTPClient {
     }
     if (useMusicAPI) {
       const fallbackAudioId = customAudioId || DEFAULT_MUSIC_AUDIO_ID;
-      if (hardware && needPreStopBeforeMusicAPI(hardware)) {
-        if (!(await this.preStopBeforePlay(deviceId, current))) return async () => false;
+      const lyricsTarget = lyricsMode?.enabled ? lyricsMode.metadata || lyricsMode.songName || '' : null;
+      const audioId = lyricsTarget === null ? fallbackAudioId : await this.searchAudioId(lyricsTarget, fallbackAudioId);
+      if (needPreStopBeforeMusicAPI(hardware) && !(await this.preStopBeforePlay(deviceId, current))) {
+        return async () => false;
       }
-      if (lyricsMode?.enabled) {
-        const audioId = await this.searchAudioId(lyricsMode.metadata || lyricsMode.songName || '', fallbackAudioId);
-        const displayName = this.formatPlayMetadataForLog(lyricsMode.metadata || lyricsMode.songName || '');
+      if (lyricsTarget !== null) {
+        const displayName = this.formatPlayMetadataForLog(lyricsTarget);
         songloft.log.info(`[MinaClient] touchscreen lyrics selected audioID=${audioId} fallbackAudioID=${fallbackAudioId} song=${displayName}`);
         return () => this.playWithLyrics(deviceId, url, audioId, fallbackAudioId, keepLight, current);
       }
 
-      // REPLACE_ALL 替换旧播放；预停会让各设备的云端往返差异累积到起播时差（#138）。
       return () => current?.() === false ? Promise.resolve(false) : this.playByMusicURL(deviceId, url, keepLight, fallbackAudioId, 'play-music', current);
     }
     return this.prepareDirectPlay(deviceId, url, keepLight, current);
