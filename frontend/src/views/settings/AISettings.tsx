@@ -26,6 +26,12 @@ export default function AISettings(props: any) {
             对话。两项功能可使用不同模型和超时。
           </text>
         </NativeView>
+        <NativeView className="ai-settings-intro">
+          <text>
+            部分音箱已支持原生大模型问答，具体能力因型号和固件而异。若想把未带问答触发词的提问留给音箱，可关闭
+            AI 对话中的「无需触发词也交给 AI」和「允许连续追问」。
+          </text>
+        </NativeView>
         <AIModelSettings></AIModelSettings>
         <ChatSettings active={props.active} />
       </NativeView>
