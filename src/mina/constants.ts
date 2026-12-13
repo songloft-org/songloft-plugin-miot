@@ -87,7 +87,14 @@ export const DEFAULT_MUSIC_API_MODELS: readonly string[] = [
   'L15A',
   'L16A',
   'L17A',
+  'K03',
 ];
+
+/**
+ * 走 Music API（player_play_music）前仍需执行 pause → stop 预停的设备型号。
+ * 例如 K03（小米小爱音箱儿童版）在播放中直接收到 REPLACE_ALL 会仅停止旧播放而不拉取新流。
+ */
+export const MUSIC_API_PRE_STOP_MODELS: readonly string[] = ['K03'];
 
 /**
  * 支持通过 MIoT action 播放 TTS 的设备型号。
@@ -112,6 +119,13 @@ export function shouldUseMinaForAsk(hardware: string): boolean {
 export function needUsePlayMusicAPI(hardware: string, disabledModels?: string[]): boolean {
   if (disabledModels && disabledModels.includes(hardware)) return false;
   return DEFAULT_MUSIC_API_MODELS.includes(hardware);
+}
+
+/**
+ * 判断指定硬件型号在走 player_play_music 前是否需要先预停
+ */
+export function needPreStopBeforeMusicAPI(hardware: string): boolean {
+  return MUSIC_API_PRE_STOP_MODELS.includes(hardware);
 }
 
 /**
