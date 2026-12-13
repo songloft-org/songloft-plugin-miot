@@ -17,6 +17,7 @@ import {
   formatLatestAskUrl,
   shouldUseMinaForAsk,
   needUsePlayMusicAPI,
+  needPreStopBeforeMusicAPI,
   getTTSCommand,
 } from './constants';
 import { MiIOClient } from '../miio/client';
@@ -195,6 +196,9 @@ export class MinaHTTPClient {
     }
     if (useMusicAPI) {
       const fallbackAudioId = customAudioId || DEFAULT_MUSIC_AUDIO_ID;
+      if (hardware && needPreStopBeforeMusicAPI(hardware)) {
+        if (!(await this.preStopBeforePlay(deviceId, current))) return async () => false;
+      }
       if (lyricsMode?.enabled) {
         const audioId = await this.searchAudioId(lyricsMode.metadata || lyricsMode.songName || '', fallbackAudioId);
         const displayName = this.formatPlayMetadataForLog(lyricsMode.metadata || lyricsMode.songName || '');
@@ -203,7 +207,7 @@ export class MinaHTTPClient {
       }
 
       // REPLACE_ALL 替换旧播放；预停会让各设备的云端往返差异累积到起播时差（#138）。
-      return () => this.playByMusicURL(deviceId, url, keepLight, fallbackAudioId, 'play-music', current);
+      return () => current?.() === false ? Promise.resolve(false) : this.playByMusicURL(deviceId, url, keepLight, fallbackAudioId, 'play-music', current);
     }
     return this.prepareDirectPlay(deviceId, url, keepLight, current);
   }
@@ -235,16 +239,31 @@ export class MinaHTTPClient {
 
   /** player_play_url 没有 REPLACE_ALL，保留 #481 的 pause → stop 清理旧媒体上下文。 */
   private async prepareDirectPlay(deviceId: string, url: string, keepLight: boolean, current?: () => boolean): Promise<() => Promise<boolean>> {
-    if (current?.() === false) return async () => false;
+    if (!(await this.preStopBeforePlay(deviceId, current))) return async () => false;
+    return () => current?.() === false ? Promise.resolve(false) : this.playURL(deviceId, url, keepLight, current);
+  }
+
+  /** 先执行 pause → stop 清理设备旧媒体上下文；仅在被更新的播放代次取消时返回 false。 */
+  private async preStopBeforePlay(deviceId: string, current?: () => boolean): Promise<boolean> {
+    if (current?.() === false) return false;
     try {
       const startedAt = Date.now();
-      const stopped = current ? (await this.playerStopGuarded(deviceId, current)) === 'stopped' : await this.playerStop(deviceId);
-      songloft.log.info(`[MinaClient] Pre-stop before play device=${deviceId} accepted=${stopped} elapsedMs=${Date.now() - startedAt}`);
-      if (!stopped) songloft.log.warn('[MinaClient] Pre-stop rejected, continuing with replacement URL');
+      if (current) {
+        const result = await this.playerStopGuarded(deviceId, current);
+        if (result === 'cancelled' || current() === false) return false;
+        const stopped = result === 'stopped';
+        songloft.log.info(`[MinaClient] Pre-stop before play device=${deviceId} accepted=${stopped} elapsedMs=${Date.now() - startedAt}`);
+        if (!stopped) songloft.log.warn('[MinaClient] Pre-stop rejected, continuing with replacement URL');
+      } else {
+        const stopped = await this.playerStop(deviceId);
+        songloft.log.info(`[MinaClient] Pre-stop before play device=${deviceId} accepted=${stopped} elapsedMs=${Date.now() - startedAt}`);
+        if (!stopped) songloft.log.warn('[MinaClient] Pre-stop rejected, continuing with replacement URL');
+      }
     } catch (e) {
+      if (current?.() === false) return false;
       songloft.log.warn('[MinaClient] Pre-stop before play failed, continuing: ' + String(e));
     }
-    return () => current?.() === false ? Promise.resolve(false) : this.playURL(deviceId, url, keepLight, current);
+    return current?.() !== false;
   }
 
   /**

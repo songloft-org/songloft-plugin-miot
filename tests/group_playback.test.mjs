@@ -349,3 +349,63 @@ test('duplicate members occupy the device queue once and retain result positions
     assert.deepEqual(h.requests.filter(isPlay).map(r => r.device), ['LX06', 'OH2P']);
   });
 });
+
+test('K03 runs pause -> stop pre-stop before player_play_music', async () => {
+  await fixture(async h => {
+    h.service.getDeviceIdentity = async () => ({ hardware: 'K03' });
+    assert.equal(await h.service.playURL('account', 'K03', url, metadata), true);
+    assert.deepEqual(actions(h.requests), ['pause', 'stop', 'player_play_music']);
+    const music = JSON.parse(h.requests[2].message.music);
+    assert.equal(music.play_behavior, 'REPLACE_ALL');
+    assert.equal(music.payload.audio_items[0].stream.url, url);
+  });
+});
+
+test('K03 cancels cleanly during Music API pre-stop without dispatching playback', async () => {
+  await fixture(async h => {
+    let current = true;
+    const stopAck = deferred();
+    h.service.getDeviceIdentity = async () => ({ hardware: 'K03' });
+    h.setFetch(r => r.action === 'stop' ? stopAck.promise : response());
+    const pending = h.service.playURL('account', 'K03', url, metadata, () => current);
+    await flush();
+    current = false;
+    stopAck.resolve(response());
+    assert.equal(await pending, false);
+    assert.deepEqual(actions(h.requests), ['pause', 'stop']);
+  });
+});
+
+test('K03 respects music_api_model_disabled and falls back to player_play_url with a single pre-stop', async () => {
+  await fixture(async h => {
+    h.service.getDeviceIdentity = async () => ({ hardware: 'K03' });
+    assert.equal(await h.service.playURL('account', 'K03', url, metadata), true);
+    assert.deepEqual(actions(h.requests), ['pause', 'stop', 'player_play_url']);
+    assert.equal(h.requests[2].message.url, url);
+  }, { music_api_model_disabled: ['K03'] });
+});
+
+test('group waits for K03 Music API pre-stop before dispatching playback to all members', async () => {
+  await fixture(async h => {
+    const members = [
+      { account_id: 'account', device_id: 'K03' },
+      { account_id: 'account', device_id: 'OH2P' },
+    ];
+    h.service.deviceModelCache.set('K03', 'K03');
+    h.service.deviceMiotDIDCache.set('K03', 'fixture-did');
+    h.setFetch(async r => {
+      if (r.device === 'K03' && r.action === 'stop') await h.delay(600);
+      return response();
+    });
+    const pending = h.service.playURLs(members, url, metadata);
+    await flush();
+    assert.equal(h.requests.filter(isPlay).length, 0, 'OH2P must wait for K03 pre-stop');
+    await h.advance(600);
+    assert.deepEqual(await pending, [true, true]);
+    const plays = h.requests.filter(isPlay);
+    assert.equal(plays.length, 2);
+    assert.equal(plays[0].at, plays[1].at);
+    assert.deepEqual(plays.map(r => r.method), ['player_play_music', 'player_play_music']);
+    assert.deepEqual(actions(h.requests), ['pause', 'stop', 'player_play_music', 'player_play_music']);
+  });
+});
