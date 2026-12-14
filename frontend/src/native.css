@@ -721,6 +721,9 @@ text {
 .setting-row-stacked .setting-row-control {
   width: 100%;
 }
+.lyric-setting-input {
+  width: 112px;
+}
 .form-body {
   min-width: 0;
   padding: 16px 20px;
@@ -1535,19 +1538,15 @@ text {
   padding: 28px 12px;
 }
 .lyric-line {
-  min-height: 48px;
-  padding: 10px 8px;
+  padding: 0 8px;
   align-items: center;
   justify-content: center;
 }
 .lyric-line text {
-  font-size: 18px;
-  line-height: 28px;
   color: var(--player-secondary);
   text-align: center;
 }
 .lyric-line.active text {
-  font-size: 20px;
   font-weight: 600;
   color: var(--player-content);
 }

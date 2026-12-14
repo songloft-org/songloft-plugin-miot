@@ -10,6 +10,11 @@
 
 ## 条目
 
+### 歌词密度用完全可见的行数验证
+
+- [songloft-org/songloft#637](https://github.com/songloft-org/songloft/issues/637) 的插件基线 `f3ea3d6` 将每行最小高度固定为 48 px。即使字号变小，这个下限仍会限制同屏行数。行高应随字号和上下留白变化，并保留默认外观。
+- Chromium 121 通过实际插件设置页保存并刷新。390×740 的夹具里，调整前每行 48 px，完全可见 7 行；设置为 12 px 字号和 0 px 行距后，每行 22 px，完全可见 17 行。用真实配置端点读回，并断言手动浏览和恢复跟随仍能工作。旧包缺少设置项，回归按预期失败。实体音箱同步偏差未测。Seen 1× (2026-12-14)。
+
 ### 设备播放状态异常时核对实际下发的接口
 
 - QH2P 直链播放有声音，连续数分钟回读仍为暂停且位置冻结。v2026.12.13.2（`bb2b302`）的 `music_api_model_defaults` 由插件生成，用户配置通过 `music_api_model_disabled` 选择停用已支持型号的 Music API。 [songloft-org/songloft-plugin-miot#165](https://github.com/songloft-org/songloft-plugin-miot/issues/165)

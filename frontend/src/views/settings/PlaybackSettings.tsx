@@ -18,11 +18,23 @@ import SlDisclosure from '../../ui/SlDisclosure.tsx';
 import { messageOf, notify, saveConfig, state } from '../../store';
 import { post } from '../../api';
 import type { SelectOption } from '../../types';
+import {
+  lyricDisplaySettings,
+  normalizeLyricDisplaySetting,
+  type LyricDisplaySetting,
+} from '../../../../src/config/lyric-display';
+
+const lyricFields = [
+  { key: 'lyric_font_size', title: '歌词字号' },
+  { key: 'lyric_line_spacing', title: '歌词行间距' },
+] as const;
+
 const pageState = {
   name: 'PlaybackSettings',
   createState(input, {}) {
     const transition = ref(String(state.config.song_transition_offset));
     const announcementDelay = ref(String(state.config.play_announcement_delay));
+    const lyricDrafts = ref<Partial<Record<LyricDisplaySetting, string>>>({});
     const clearingFailures = ref(false);
     async function clearPlaybackFailures() {
       if (clearingFailures.value) return;
@@ -178,9 +190,22 @@ const pageState = {
     function setSwitch(key: keyof typeof state.config, value: boolean) {
       void saveConfig({ [key]: value } as never);
     }
+    async function saveLyricNumber(key: LyricDisplaySetting) {
+      const value = normalizeLyricDisplaySetting(
+        key,
+        Number(lyricDrafts.value[key]),
+      );
+      try {
+        await saveConfig({ [key]: value });
+      } catch (error) {
+        notify(messageOf(error), 'error');
+      }
+    }
     const bindings = {
       transition,
       announcementDelay,
+      lyricDrafts,
+      saveLyricNumber,
       clearingFailures,
       clearPlaybackFailures,
       coverOptions,
@@ -299,6 +324,30 @@ export default function PlaybackSettings(props: any) {
             }}
           ></SlButton>
         </NativeView>
+      </SectionCard>
+      <SectionCard title="全屏歌词" icon="lyrics" saveMode="auto">
+        {lyricFields.map(({ key, title }) => (
+          <SettingRow key={key} title={title}>
+            <NativeView id={key} className="lyric-setting-input">
+              <SlInput
+                modelValue={
+                  vm.lyricDrafts[key] ??
+                  String(normalizeLyricDisplaySetting(key, vm.state.config[key]))
+                }
+                onUpdateModelValue={(value: string) => {
+                  vm.lyricDrafts[key] = value;
+                }}
+                type="number"
+                min={lyricDisplaySettings[key].min}
+                max={lyricDisplaySettings[key].max}
+                step={1}
+                unit="px"
+                aria-label={title}
+                onChange={() => void vm.saveLyricNumber(key)}
+              />
+            </NativeView>
+          </SettingRow>
+        ))}
       </SectionCard>
       <SectionCard
         title="触屏歌词与封面"

@@ -3975,13 +3975,14 @@ test('only one recovery is attempted per manager in the same hourly window', asy
 
 const { registerConfigHandlers } = loadSource('../src/handlers/config.ts', {
   '../utils/ai_headers': loadSource('../src/utils/ai_headers.ts', {}),
+  '../config/lyric-display': loadSource('../src/config/lyric-display.ts', {}),
   '@songloft/plugin-sdk': { jsonResponse: (value, status = 200) => ({ ...value, status }) },
   '../config/manager': {}, '../conversation/monitor': {}, '../schedule/scheduler': {},
   '../voicecmd/engine': {}, '../memory': { normalizeMemoryMaxRecords: Number },
   '../utils/http': {}, '../utils/debug': {}, '../mina/constants': { DEFAULT_MUSIC_API_MODELS: [] },
 });
 
-function hourlyConfig() {
+function configRoutes() {
   const routes = new Map();
   let config = {};
   let cancellations = 0;
@@ -3994,9 +3995,24 @@ function hourlyConfig() {
   };
 }
 
+test('fullscreen lyric settings default independently and preserve partial updates', async () => {
+  const config = configRoutes();
+  const read = async () => {
+    const { lyric_font_size, lyric_line_spacing } = (await config.get()).data;
+    return [lyric_font_size, lyric_line_spacing];
+  };
+  assert.deepEqual(await read(), [18, 20]);
+  await config.set({ lyric_font_size: 13.6 });
+  assert.deepEqual(await read(), [14, 20]);
+  await config.set({ lyric_font_size: null, lyric_line_spacing: -1 });
+  assert.deepEqual(await read(), [14, 0]);
+  await config.set({ lyric_font_size: 100, lyric_line_spacing: 100 });
+  assert.deepEqual(await read(), [30, 40]);
+});
+
 test('the hourly config endpoint defaults to false, persists opt-in, and cancels immediately on disable', async () => {
   await withClock(async () => {
-    const config = hourlyConfig();
+    const config = configRoutes();
     assert.equal((await config.get()).data.hourly_chime_resume_enabled, false);
     assert.equal((await config.set({ hourly_chime_resume_enabled: true })).status, 200);
     assert.equal((await config.get()).data.hourly_chime_resume_enabled, true);
@@ -4010,7 +4026,7 @@ test('the hourly config endpoint defaults to false, persists opt-in, and cancels
 for (const value of ['false', 1, null]) {
   test(`invalid hourly config ${JSON.stringify(value)} cannot silently alter playback`, async () => {
     await withClock(async () => {
-      const config = hourlyConfig();
+      const config = configRoutes();
       await config.set({ hourly_chime_resume_enabled: true });
       assert.equal((await config.set({ hourly_chime_resume_enabled: value })).status, 400);
       assert.equal((await config.get()).data.hourly_chime_resume_enabled, true);

@@ -1,5 +1,7 @@
 // Real Lynx Web UI, isolated HTTP fixtures; never touches a user's songs/devices.
 const assert = require("node:assert/strict");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
 const puppeteer = require(process.env.BROWSER_PUPPETEER || "puppeteer");
 const base = process.env.MIOT_TEST_BASE_URL || "http://127.0.0.1:30617";
 const width = Number(process.env.MIOT_TEST_WIDTH || 390);
@@ -172,6 +174,26 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   });
   const inspect = (fn, ...args) => page.evaluate(fn, ...args);
   const wait = (fn, ...args) => page.waitForFunction(fn, {}, ...args);
+  const lyricLayout = () =>
+    inspect(() => {
+      const root = document.getElementById("plugin-view").shadowRoot;
+      const viewport = root
+        .querySelector(".lyrics-scroll")
+        .getBoundingClientRect();
+      const lines = [...root.querySelectorAll(".lyric-line")];
+      const normal = lines.find((line) => !line.classList.contains("active"));
+      const active = lines.find((line) => line.classList.contains("active"));
+      return {
+        fontSize: getComputedStyle(normal.querySelector("x-text")).fontSize,
+        activeFontSize: getComputedStyle(active.querySelector("x-text"))
+          .fontSize,
+        rowHeight: normal.getBoundingClientRect().height,
+        visible: lines.filter((line) => {
+          const bounds = line.getBoundingClientRect();
+          return bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
+        }).length,
+      };
+    });
   const click = async (selector, label) => {
     await wait(
       (selector, label) =>
@@ -506,7 +528,9 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       [JSON.stringify([active.x, active.y, active.w, active.h])],
       `the visible popup never moves or resizes while opening with an active timer: ${visibleBounds.join(" → ")}`,
     );
-    await page.screenshot({ path: `/tmp/miot-sleep-${width}x${height}.png` });
+    await page.screenshot({
+      path: join(tmpdir(), `miot-sleep-${width}x${height}.png`),
+    });
     await click(".sleep-timer-status .native-button", "取消定时");
     await wait(
       () =>
@@ -603,6 +627,9 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       ) > 100,
       "return to current lyric scrolls back",
     );
+    const defaultLyrics = await lyricLayout();
+    assert.equal(defaultLyrics.fontSize, "18px");
+    assert.equal(defaultLyrics.activeFontSize, "20px");
     await click(".fullscreen-topbar .sl-button", "收起播放器");
     await click(".library-heading .sl-button", "设置");
     await click(".category", "播放");
@@ -622,6 +649,16 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     await edit(".sl-number-field x-input", "5");
     await click(".number-sign");
     assert.equal(await numberValue(), "-5");
+    assert.ok(
+      await inspect(() =>
+        !!document
+          .getElementById("plugin-view")
+          .shadowRoot.querySelector("#lyric_font_size x-input"),
+      ),
+      "playback settings offer a fullscreen lyric font size control",
+    );
+    await edit("#lyric_font_size x-input", "12");
+    await edit("#lyric_line_spacing x-input", "0");
     const readback = await (
       await fetch(base + "/api/v1/jsplugin/miot/api/config", {
         headers: { Authorization: "Bearer " + auth.access_token },
@@ -632,6 +669,22 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       -5,
       "normalized number is persisted by the real backend",
     );
+    assert.equal(readback.data.lyric_font_size, 12);
+    assert.equal(readback.data.lyric_line_spacing, 0);
+    await page.reload();
+    await click(".player-mini .player-copy");
+    if (width < 600) await click(".page-dot", "显示歌词");
+    await wait(() =>
+      document
+        .getElementById("plugin-view")
+        .shadowRoot.querySelector(".lyric-line.active"),
+    );
+    await pause(650);
+    const compactLyrics = await lyricLayout();
+    assert.equal(compactLyrics.fontSize, "12px");
+    assert.equal(compactLyrics.activeFontSize, "14px");
+    assert.ok(compactLyrics.rowHeight < defaultLyrics.rowHeight);
+    assert.ok(compactLyrics.visible > defaultLyrics.visible);
     // Live streams only offer time-based timers; the smaller popup follows its content.
     status.current_song = { ...songs[0], id: 2000, is_live: true };
     await page.goto(
@@ -667,6 +720,8 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         initial,
         active,
         live,
+        defaultLyrics,
+        compactLyrics,
         moreRequests,
         commands,
         physicalAudio: false,
@@ -675,7 +730,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   } catch (error) {
     console.error({ pageErrors: errors });
     await page.screenshot({
-      path: `/tmp/miot-polish-failure-${width}x${height}.png`,
+      path: join(tmpdir(), `miot-polish-failure-${width}x${height}.png`),
     });
     throw error;
   } finally {

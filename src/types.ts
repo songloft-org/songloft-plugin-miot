@@ -194,6 +194,8 @@ export interface PluginConfig {
   indicator_light_enabled?: boolean;
   default_cover_id?: string;
   touchscreen_lyrics_enabled?: boolean; // 触屏歌词：逐首匹配云端曲库以在触屏音箱显示歌词
+  lyric_font_size?: number;
+  lyric_line_spacing?: number;
   interrupt_tts_hint_enabled: boolean;
   interrupt_tts_hint_text: string;
   play_announcement_enabled: boolean;

@@ -10,6 +10,11 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Verify lyric density by counting fully visible rows
+
+- For [songloft-org/songloft#637](https://github.com/songloft-org/songloft/issues/637), plugin baseline `f3ea3d6` set a fixed minimum row height of 48 px. That minimum limits how many lines fit even when the font shrinks. Let row height follow font size and vertical padding while preserving the default appearance.
+- In Chromium 121, save through the plugin settings page and reload. The 390×740 fixture showed seven complete 48 px rows at defaults and 17 complete 22 px rows with a 12 px font and 0 px spacing. Read the values back through the real configuration endpoint and verify manual browsing and resuming follow mode. The baseline package failed the regression at the missing setting. Physical speaker sync was not measured. Seen 1× (2026-12-14).
+
 ### Check which playback API was used when speaker status is inaccurate
 
 - The reporter heard playback over the direct URL on a QH2P while the device reported paused status and a frozen position for several minutes. In v2026.12.13.2 (`bb2b302`), the plugin supplies `music_api_model_defaults`, and users can disable Music API for supported models through `music_api_model_disabled`. [songloft-org/songloft-plugin-miot#165](https://github.com/songloft-org/songloft-plugin-miot/issues/165)

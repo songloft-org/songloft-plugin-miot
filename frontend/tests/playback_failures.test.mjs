@@ -26,6 +26,7 @@ function settings(post) {
   new Function('require', 'exports', outputText)((name) => {
     if (name === '../../page-state') return { ref, computed: () => {} };
     if (name === '../../api') return { post };
+    if (name === '../../../../src/config/lyric-display') return {};
     if (name === '../../store')
       return {
         state: { config: {} },

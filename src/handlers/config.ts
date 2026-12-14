@@ -4,6 +4,7 @@
 import { jsonResponse } from '@songloft/plugin-sdk';
 import type { Router, HTTPRequest } from '@songloft/plugin-sdk';
 import { ConfigManager } from '../config/manager';
+import { normalizeLyricDisplaySetting } from '../config/lyric-display';
 import { ConversationMonitor } from '../conversation/monitor';
 import { Scheduler } from '../schedule/scheduler';
 import { VoiceEngine } from '../voicecmd/engine';
@@ -145,6 +146,14 @@ export function registerConfigHandlers(
           ai_config: aiConfig,
           default_cover_id: config.default_cover_id,
           touchscreen_lyrics_enabled: !!config.touchscreen_lyrics_enabled,
+          lyric_font_size: normalizeLyricDisplaySetting(
+            'lyric_font_size',
+            config.lyric_font_size,
+          ),
+          lyric_line_spacing: normalizeLyricDisplaySetting(
+            'lyric_line_spacing',
+            config.lyric_line_spacing,
+          ),
         },
       });
     } catch (e: any) {
@@ -333,6 +342,19 @@ export function registerConfigHandlers(
       // 更新 touchscreen_lyrics_enabled
       if (body.touchscreen_lyrics_enabled !== undefined) {
         config.touchscreen_lyrics_enabled = !!body.touchscreen_lyrics_enabled;
+      }
+
+      if (Number.isFinite(body.lyric_font_size)) {
+        config.lyric_font_size = normalizeLyricDisplaySetting(
+          'lyric_font_size',
+          body.lyric_font_size,
+        );
+      }
+      if (Number.isFinite(body.lyric_line_spacing)) {
+        config.lyric_line_spacing = normalizeLyricDisplaySetting(
+          'lyric_line_spacing',
+          body.lyric_line_spacing,
+        );
       }
 
       // ▼ 新增这段保存逻辑：接收前端传来的值并存入 config ▼

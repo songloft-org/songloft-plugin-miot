@@ -56,6 +56,8 @@ export interface MiotConfig {
   hourly_chime_resume_enabled: boolean;
   default_cover_id: string | number;
   touchscreen_lyrics_enabled: boolean;
+  lyric_font_size?: number;
+  lyric_line_spacing?: number;
   ai_config: AIConfig;
 }
 
