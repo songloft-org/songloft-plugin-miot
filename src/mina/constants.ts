@@ -88,6 +88,7 @@ export const DEFAULT_MUSIC_API_MODELS: readonly string[] = [
   'L16A',
   'L17A',
   'K03',
+  'QH2P',
 ];
 
 /**

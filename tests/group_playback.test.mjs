@@ -93,7 +93,7 @@ async function fixture(run, config = {}) {
   }
 }
 
-for (const hardware of ['LX06', 'OH2P', 'L15A']) {
+for (const hardware of ['LX06', 'OH2P', 'L15A', 'QH2P']) {
   test(`Music API replaces playback without pause, stop or status verification (${hardware})`, async () => {
     await fixture(async h => {
       h.service.getDeviceIdentity = async () => ({ hardware });
@@ -105,6 +105,15 @@ for (const hardware of ['LX06', 'OH2P', 'L15A']) {
     });
   });
 }
+
+test('QH2P uses the original direct URL when Music API is disabled', async () => {
+  await fixture(async h => {
+    h.service.getDeviceIdentity = async () => ({ hardware: 'QH2P' });
+    assert.equal(await h.service.playURL('account', 'QH2P', url, metadata), true);
+    assert.deepEqual(actions(h.requests), ['pause', 'stop', 'player_play_url']);
+    assert.equal(h.requests.at(-1).message.url, url);
+  }, { music_api_model_disabled: ['QH2P'] });
+});
 
 test('both speaker APIs receive encoded Songloft playback options for the same group', async () => {
   await fixture(async h => {

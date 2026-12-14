@@ -10,6 +10,11 @@
 
 ## 条目
 
+### 设备播放状态异常时核对实际下发的接口
+
+- QH2P 直链播放有声音，连续数分钟回读仍为暂停且位置冻结。v2026.12.13.2（`bb2b302`）的 `music_api_model_defaults` 由插件生成，用户配置通过 `music_api_model_disabled` 选择停用已支持型号的 Music API。 [songloft-org/songloft-plugin-miot#165](https://github.com/songloft-org/songloft-plugin-miot/issues/165)
+- 本地回归通过实际播放入口检查 MiNA 请求。旧版发出 `player_play_url`，加入默认列表后发出携带原播放地址的 `player_play_music`，显式禁用时仍可发出直链。真机验收需同时确认有声音、连续的新状态采样及位置推进。QH2P 真机 Not run。Seen 1× (2026-12-14)。
+
 ### 歌单评分优先考虑标题边界和完整编号
 
 - [songloft-org/songloft-plugin-miot#162](https://github.com/songloft-org/songloft-plugin-miot/issues/162) 在插件基线 `8a7bda8` 上复现。口令点播第十集时，第十六集也按包含匹配计分，并因歌单全名更短而排在前面。

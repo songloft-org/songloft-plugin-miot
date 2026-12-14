@@ -10,6 +10,11 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Check which playback API was used when speaker status is inaccurate
+
+- The reporter heard playback over the direct URL on a QH2P while the device reported paused status and a frozen position for several minutes. In v2026.12.13.2 (`bb2b302`), the plugin supplies `music_api_model_defaults`, and users can disable Music API for supported models through `music_api_model_disabled`. [songloft-org/songloft-plugin-miot#165](https://github.com/songloft-org/songloft-plugin-miot/issues/165)
+- The local regression checks the MiNA request through the playback entry point. The baseline sent `player_play_url`. Adding the model to the defaults selects `player_play_music` with the original URL. Explicitly disabling Music API still selects the direct URL. On a physical speaker, verify audible playback, successive fresh status samples, and an advancing position. QH2P hardware verification was Not run. Seen 1× (2026-12-14).
+
 ### Score playlists using title boundaries and complete numbers
 
 - Reproduced [songloft-org/songloft-plugin-miot#162](https://github.com/songloft-org/songloft-plugin-miot/issues/162) on plugin baseline `8a7bda8`. A request for volume ten also scored volume sixteen as a substring match and ranked it first because its full playlist name was shorter.
