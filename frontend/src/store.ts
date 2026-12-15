@@ -142,6 +142,7 @@ export const state = reactive({
   schedules: [] as ScheduledTask[],
   scheduleLogs: [] as ScheduleLog[],
   voiceCommands: [] as VoiceCommand[],
+  customVoiceCommands: [] as VoiceCommand[],
   conversationMessages: [] as ConversationMessage[],
   conversationStatus: null as Record<string, unknown> | null,
   webhooks: [] as Webhook[],
@@ -1409,14 +1410,18 @@ export async function loadScheduleLogs(): Promise<void> {
 }
 
 export async function loadVoiceData(): Promise<void> {
-  const [commands, conversation, webhooks, index] = await Promise.all([
+  const [commands, customCommands, conversation, webhooks, index] = await Promise.all([
     get<{ enabled: boolean; commands: VoiceCommand[] }>("/voice-commands"),
+    get<{ commands: VoiceCommand[] }>("/custom-commands").catch(() => ({ commands: [] })),
     get<Record<string, unknown>>("/conversation/status").catch(() => null),
     get<Webhook[]>("/conversation/webhooks").catch(() => []),
     get<IndexStatus>("/indexing/status").catch(() => ({})),
   ]);
   state.voiceCommands = Array.isArray(commands?.commands)
     ? commands.commands
+    : [];
+  state.customVoiceCommands = Array.isArray(customCommands?.commands)
+    ? customCommands.commands
     : [];
   state.config.voice_command_enabled = !!commands?.enabled;
   state.conversationStatus =
@@ -1431,6 +1436,14 @@ export async function saveVoiceCommands(
   await post("/voice-commands", { commands });
   state.voiceCommands = commands;
   notify("语音口令已保存", "success");
+}
+
+export async function saveCustomVoiceCommands(
+  commands = state.customVoiceCommands,
+): Promise<void> {
+  await post("/custom-commands", { commands });
+  state.customVoiceCommands = commands;
+  notify("自定义口令已保存", "success");
 }
 
 export async function loadConversationMessages(): Promise<void> {

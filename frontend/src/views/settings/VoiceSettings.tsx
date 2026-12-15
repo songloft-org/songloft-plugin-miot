@@ -41,9 +41,20 @@ import {
   playlistLabel,
   refreshIndex,
   saveConfig,
+  saveCustomVoiceCommands,
   saveVoiceCommands,
   state,
 } from '../../store';
+import {
+  CUSTOM_ACTION_META,
+  CUSTOM_FAVORITE_OPTIONS,
+  CUSTOM_PLAY_MODE_OPTIONS,
+  buildCustomCommand,
+  customActionMeta,
+  customCommandTitle,
+  describeCustomCommand,
+  type CustomActionDraft,
+} from '../../customCommands';
 import type {
   MemoryEntity,
   SearchSource,
@@ -200,6 +211,29 @@ const pageState = {
     const newSourceToken = ref('');
     const sourceDrafts = reactive<Record<string, SearchSource>>({});
     const voiceCommandsExpanded = ref(false);
+    const customCommandsExpanded = ref(false);
+    const customCommandSaving = ref(false);
+    const customEditor = reactive<{
+      open: boolean;
+      index: number;
+      keywordsText: string;
+      note: string;
+      actions: CustomActionDraft[];
+      error: string;
+    }>({
+      open: false,
+      index: -1,
+      keywordsText: '',
+      note: '',
+      actions: [],
+      error: '',
+    });
+    const customActionOptions = computed(() =>
+      CUSTOM_ACTION_META.map((item) => ({
+        value: item.type,
+        label: item.label,
+      })),
+    );
     const conversationMessagesExpanded = ref(false);
     const memoryExpanded = ref(false);
     const memoryLoaded = ref(false);
@@ -435,6 +469,136 @@ const pageState = {
         notify(messageOf(error), 'error');
       } finally {
         commandSaving.value = false;
+      }
+    }
+    function cloneCustomCommands(): VoiceCommand[] {
+      return state.customVoiceCommands.map((command) => ({
+        ...command,
+        keywords: [...(command.keywords || [])],
+        actions: (command.actions || []).map((action) => ({ ...action })),
+      }));
+    }
+    function openCustomCommandEditor(index: number): void {
+      const command = index >= 0 ? state.customVoiceCommands[index] : null;
+      customEditor.open = true;
+      customEditor.index = command ? index : -1;
+      customEditor.keywordsText = command
+        ? (command.keywords || []).join('，')
+        : '';
+      customEditor.note = command?.note || '';
+      customEditor.actions =
+        command && command.actions?.length
+          ? command.actions.map((action) => ({
+              type: action.type,
+              value: action.value == null ? '' : String(action.value),
+              artist: action.artist || '',
+            }))
+          : [{ type: 'play_playlist', value: '', artist: '' }];
+      customEditor.error = '';
+      customCommandsExpanded.value = true;
+    }
+    function closeCustomCommandEditor(): void {
+      customEditor.open = false;
+      customEditor.error = '';
+    }
+    function updateCustomAction(
+      index: number,
+      patch: Partial<CustomActionDraft>,
+    ): void {
+      customEditor.actions = customEditor.actions.map((action, i) =>
+        i === index ? { ...action, ...patch } : action,
+      );
+    }
+    function addCustomAction(): void {
+      customEditor.actions = [
+        ...customEditor.actions,
+        { type: 'set_volume', value: '', artist: '' },
+      ];
+    }
+    function removeCustomAction(index: number): void {
+      if (customEditor.actions.length <= 1) {
+        notify('每条自定义口令至少保留一个动作', 'warning');
+        return;
+      }
+      customEditor.actions = customEditor.actions.filter(
+        (_, i) => i !== index,
+      );
+    }
+    async function saveCustomCommandEditor(): Promise<void> {
+      if (customCommandSaving.value) return;
+      const existing =
+        customEditor.index >= 0
+          ? state.customVoiceCommands[customEditor.index]
+          : null;
+      const built = buildCustomCommand(
+        {
+          keywordsText: customEditor.keywordsText,
+          note: customEditor.note,
+          actions: customEditor.actions,
+        },
+        existing ? existing.enabled !== false : true,
+      );
+      if (!built.command) {
+        customEditor.error = built.error || '请检查填写内容';
+        return;
+      }
+      const commands = cloneCustomCommands();
+      if (customEditor.index >= 0) commands[customEditor.index] = built.command;
+      else commands.push(built.command);
+      customCommandSaving.value = true;
+      customEditor.error = '';
+      try {
+        await saveCustomVoiceCommands(commands);
+        customEditor.open = false;
+      } catch (error) {
+        customEditor.error = messageOf(error);
+      } finally {
+        customCommandSaving.value = false;
+      }
+    }
+    async function removeCustomCommand(index: number): Promise<void> {
+      const command = state.customVoiceCommands[index];
+      if (!command) return;
+      if (
+        !(
+          await confirmAction(
+            '删除自定义口令',
+            `确定删除「${customCommandTitle(command)}」吗？`,
+            '删除',
+            true,
+          )
+        ).confirmed
+      )
+        return;
+      const commands = cloneCustomCommands();
+      commands.splice(index, 1);
+      customCommandSaving.value = true;
+      try {
+        await saveCustomVoiceCommands(commands);
+        if (customEditor.open) {
+          if (customEditor.index === index) closeCustomCommandEditor();
+          else if (customEditor.index > index) customEditor.index -= 1;
+        }
+      } catch (error) {
+        notify(messageOf(error), 'error');
+      } finally {
+        customCommandSaving.value = false;
+      }
+    }
+    async function setCustomCommandEnabled(
+      index: number,
+      enabled: boolean,
+    ): Promise<void> {
+      const commands = cloneCustomCommands();
+      if (!commands[index]) return;
+      commands[index].enabled = enabled;
+      customCommandSaving.value = true;
+      try {
+        await saveCustomVoiceCommands(commands);
+      } catch (error) {
+        notify(messageOf(error), 'error');
+      } finally {
+        customCommandSaving.value = false;
       }
     }
     async function setConversationEnabled(enabled: boolean): Promise<void> {
@@ -845,6 +1009,23 @@ const pageState = {
       newSourceToken,
       sourceDrafts,
       voiceCommandsExpanded,
+      customCommandsExpanded,
+      customCommandSaving,
+      customEditor,
+      customActionOptions,
+      customActionMeta,
+      customCommandTitle,
+      describeCustomCommand,
+      CUSTOM_PLAY_MODE_OPTIONS,
+      CUSTOM_FAVORITE_OPTIONS,
+      openCustomCommandEditor,
+      closeCustomCommandEditor,
+      updateCustomAction,
+      addCustomAction,
+      removeCustomAction,
+      saveCustomCommandEditor,
+      removeCustomCommand,
+      setCustomCommandEnabled,
       conversationMessagesExpanded,
       memoryExpanded,
       memoryLoaded,
@@ -1511,6 +1692,321 @@ export default function VoiceSettings(props: any) {
                 <text>{displayText(vm.commandTestResult)}</text>
               </NativeView>
             ) : null}
+          </NativeView>
+        </SectionCard>
+        <SectionCard
+          title="自定义口令"
+          icon="auto_awesome"
+          description="一句话触发一串动作，按顺序执行（如：播放歌单 → 设置音量 → 定时停止）。自定义口令独立保存，不会被语音口令保存覆盖。"
+        >
+          <NativeView className="form-body">
+            <NativeView
+              className="advanced-toggle"
+              bindtap={($event: any) => {
+                vm.customCommandsExpanded = !vm.customCommandsExpanded;
+              }}
+              button
+            >
+              <NativeView>
+                <text>
+                  {displayText(
+                    vm.customCommandsExpanded
+                      ? '收起自定义口令'
+                      : '展开自定义口令',
+                  )}
+                </text>
+              </NativeView>
+              <SlIcon
+                name={vm.customCommandsExpanded ? 'expand_less' : 'expand_more'}
+                size={20}
+              ></SlIcon>
+            </NativeView>
+            {vm.customCommandsExpanded ? (
+              <NativeView className="voice-command-list">
+                {renderItems(
+                  vm.state.customVoiceCommands,
+                  (command, index) => (
+                    <NativeView
+                      key={`${command.note || ''}-${index}`}
+                      className="voice-command-group"
+                    >
+                      <NativeView className="voice-command-header">
+                        <SlIcon name="bolt" size={20}></SlIcon>
+                        <NativeView>
+                          <text>{displayText(vm.customCommandTitle(command))}</text>
+                        </NativeView>
+                        <SlSwitch
+                          modelValue={command.enabled !== false}
+                          disabled={vm.customCommandSaving}
+                          ariaLabel={`启用自定义口令 ${vm.customCommandTitle(command)}`}
+                          onUpdateModelValue={($event: any) => {
+                            void vm.setCustomCommandEnabled(index, $event);
+                          }}
+                        ></SlSwitch>
+                      </NativeView>
+                      <NativeView className="command-keywords">
+                        {renderItems(command.keywords || [], (keyword, keywordIndex) => (
+                          <NativeView
+                            key={`${keyword}-${keywordIndex}`}
+                            className="command-keyword"
+                          >
+                            <NativeView>
+                              <text>{displayText(keyword)}</text>
+                            </NativeView>
+                          </NativeView>
+                        ))}
+                      </NativeView>
+                      <NativeView className="custom-command-summary">
+                        <text>{displayText(vm.describeCustomCommand(command))}</text>
+                      </NativeView>
+                      <NativeView className="field-actions custom-command-actions">
+                        <SlButton
+                          variant="text"
+                          label="编辑"
+                          icon="edit"
+                          disabled={vm.customCommandSaving}
+                          onClick={($event: any) => {
+                            vm.openCustomCommandEditor(index);
+                          }}
+                        ></SlButton>
+                        <SlButton
+                          variant="text"
+                          label="删除"
+                          icon="delete"
+                          disabled={vm.customCommandSaving}
+                          onClick={($event: any) => {
+                            void vm.removeCustomCommand(index);
+                          }}
+                        ></SlButton>
+                      </NativeView>
+                    </NativeView>
+                  ),
+                )}
+                {!vm.state.customVoiceCommands.length ? (
+                  <NativeView className="empty-state">
+                    <text>暂无自定义口令</text>
+                  </NativeView>
+                ) : null}
+                {!vm.customEditor.open ? (
+                  <NativeView className="field-actions custom-command-actions">
+                    <SlButton
+                      variant="outlined"
+                      label="新建自定义口令"
+                      icon="add"
+                      disabled={vm.customCommandSaving}
+                      onClick={($event: any) => {
+                        vm.openCustomCommandEditor(-1);
+                      }}
+                    ></SlButton>
+                  </NativeView>
+                ) : null}
+                {vm.customEditor.open ? (
+                  <NativeView className="custom-command-editor">
+                    <NativeView className="field">
+                      <NativeView className="field-label">
+                        <text>
+                          {displayText(
+                            vm.customEditor.index < 0
+                              ? '新建自定义口令'
+                              : '编辑自定义口令',
+                          )}
+                        </text>
+                      </NativeView>
+                      <NativeView className="field-help">
+                        <text>
+                          口令词用逗号分隔；命中任意一个口令词后按顺序执行下方动作。
+                        </text>
+                      </NativeView>
+                    </NativeView>
+                    <NativeView className="field">
+                      <NativeView className="field-label">
+                        <text>口令词</text>
+                      </NativeView>
+                      <SlInput
+                        modelValue={vm.customEditor.keywordsText}
+                        placeholder="例如：来点杰伦，放点周董"
+                        aria-label="自定义口令词"
+                        onUpdateModelValue={($event: any) => {
+                          vm.customEditor.keywordsText = $event;
+                        }}
+                      ></SlInput>
+                    </NativeView>
+                    <NativeView className="field">
+                      <NativeView className="field-label">
+                        <text>备注（可选）</text>
+                      </NativeView>
+                      <SlInput
+                        modelValue={vm.customEditor.note}
+                        placeholder="例如：睡前听书"
+                        aria-label="自定义口令备注"
+                        onUpdateModelValue={($event: any) => {
+                          vm.customEditor.note = $event;
+                        }}
+                      ></SlInput>
+                    </NativeView>
+                    <NativeView className="field">
+                      <NativeView className="field-label">
+                        <text>动作（按顺序执行）</text>
+                      </NativeView>
+                      {renderItems(
+                        vm.customEditor.actions,
+                        (action, actionIndex) => (
+                          <NativeView
+                            key={`${action.type}-${actionIndex}`}
+                            className="custom-action-row"
+                          >
+                            <NativeView className="custom-action-head">
+                              <SlSelect
+                                modelValue={action.type}
+                                options={vm.customActionOptions}
+                                disabled={vm.customCommandSaving}
+                                aria-label={`动作 ${actionIndex + 1} 类型`}
+                                onUpdateModelValue={($event: any) => {
+                                  const meta = vm.customActionMeta($event);
+                                  const nextValue =
+                                    meta.valueKind === 'mode'
+                                      ? 'random'
+                                      : meta.valueKind === 'favorite'
+                                        ? 'add'
+                                        : '';
+                                  vm.updateCustomAction(actionIndex, {
+                                    type: $event,
+                                    value: nextValue,
+                                    artist: '',
+                                  });
+                                }}
+                              ></SlSelect>
+                              <SlButton
+                                variant="icon"
+                                icon="delete"
+                                title="删除动作"
+                                disabled={
+                                  vm.customCommandSaving ||
+                                  vm.customEditor.actions.length <= 1
+                                }
+                                onClick={($event: any) => {
+                                  vm.removeCustomAction(actionIndex);
+                                }}
+                              ></SlButton>
+                            </NativeView>
+                            {vm.customActionMeta(action.type).valueKind ===
+                            'mode' ? (
+                              <SlSelect
+                                modelValue={action.value || 'random'}
+                                options={vm.CUSTOM_PLAY_MODE_OPTIONS}
+                                disabled={vm.customCommandSaving}
+                                aria-label={`动作 ${actionIndex + 1} 播放模式`}
+                                onUpdateModelValue={($event: any) => {
+                                  vm.updateCustomAction(actionIndex, {
+                                    value: $event,
+                                  });
+                                }}
+                              ></SlSelect>
+                            ) : null}
+                            {vm.customActionMeta(action.type).valueKind ===
+                            'favorite' ? (
+                              <SlSelect
+                                modelValue={action.value || 'add'}
+                                options={vm.CUSTOM_FAVORITE_OPTIONS}
+                                disabled={vm.customCommandSaving}
+                                aria-label={`动作 ${actionIndex + 1} 收藏操作`}
+                                onUpdateModelValue={($event: any) => {
+                                  vm.updateCustomAction(actionIndex, {
+                                    value: $event,
+                                  });
+                                }}
+                              ></SlSelect>
+                            ) : null}
+                            {vm.customActionMeta(action.type).valueKind ===
+                              'text' ||
+                            vm.customActionMeta(action.type).valueKind ===
+                              'number' ? (
+                              <SlInput
+                                modelValue={action.value || ''}
+                                type={
+                                  vm.customActionMeta(action.type).valueKind ===
+                                  'number'
+                                    ? 'number'
+                                    : undefined
+                                }
+                                placeholder={
+                                  vm.customActionMeta(action.type).placeholder ||
+                                  '参数'
+                                }
+                                aria-label={`动作 ${actionIndex + 1} 参数`}
+                                onUpdateModelValue={($event: any) => {
+                                  vm.updateCustomAction(actionIndex, {
+                                    value: $event,
+                                  });
+                                }}
+                              ></SlInput>
+                            ) : null}
+                            {action.type === 'play_song' ? (
+                              <SlInput
+                                modelValue={action.artist || ''}
+                                placeholder="歌手（可选）"
+                                aria-label={`动作 ${actionIndex + 1} 歌手`}
+                                onUpdateModelValue={($event: any) => {
+                                  vm.updateCustomAction(actionIndex, {
+                                    artist: $event,
+                                  });
+                                }}
+                              ></SlInput>
+                            ) : null}
+                          </NativeView>
+                        ),
+                      )}
+                      <NativeView className="field-actions custom-command-actions">
+                        <SlButton
+                          variant="outlined"
+                          label="添加动作"
+                          icon="add"
+                          disabled={vm.customCommandSaving}
+                          onClick={($event: any) => {
+                            vm.addCustomAction();
+                          }}
+                        ></SlButton>
+                      </NativeView>
+                    </NativeView>
+                    {vm.customEditor.error ? (
+                      <NativeView className="dependency-hint">
+                        <SlIcon name="warning" size={18}></SlIcon>
+                        <NativeView>
+                          <text>{displayText(vm.customEditor.error)}</text>
+                        </NativeView>
+                      </NativeView>
+                    ) : null}
+                    <NativeView className="field-actions">
+                      <SlButton
+                        variant="filled"
+                        label="保存口令"
+                        icon="save"
+                        disabled={vm.customCommandSaving}
+                        onClick={($event: any) => {
+                          void vm.saveCustomCommandEditor();
+                        }}
+                      ></SlButton>
+                      <SlButton
+                        variant="text"
+                        label="取消"
+                        disabled={vm.customCommandSaving}
+                        onClick={($event: any) => {
+                          vm.closeCustomCommandEditor();
+                        }}
+                      ></SlButton>
+                    </NativeView>
+                  </NativeView>
+                ) : null}
+              </NativeView>
+            ) : (
+              <NativeView className="collapsed-summary">
+                <NativeView className="chip">
+                  <text>
+                    {displayText(vm.state.customVoiceCommands.length)} 条自定义口令
+                  </text>
+                </NativeView>
+              </NativeView>
+            )}
           </NativeView>
         </SectionCard>
       </NativeView>

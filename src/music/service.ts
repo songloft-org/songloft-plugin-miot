@@ -17,6 +17,7 @@ import { GroupCoordinator } from '../group/coordinator';
 import { URLBuilder } from '../player/url_builder';
 import { AIAnalyzer } from '../voicecmd/ai_analyzer';
 import { hasNonMusicTimerSuffix, hasTimerDelay, shouldIgnoreTimerRequest } from '../voicecmd/timer_intent';
+import { sanitizeStoredCustomVoiceCommands } from '../voicecmd/custom';
 import { OnlineSearcher } from '../voicecmd/online_searcher';
 import { updateDeviceStatusCache } from '../handlers/playlist';
 import { callHostAPI, getHostAPIBaseUrl } from '../utils/http';
@@ -125,6 +126,8 @@ export interface CommandTestResult {
 
 /** 口令类型优先级（数字越小优先级越高） */
 const COMMAND_PRIORITY: Record<string, number> = {
+  // 自定义口令优先于内置口令：同长度同位置时由用户配置胜出。
+  'custom': 0,
   'play_artist': 1,
   'play_song': 1,
   'play_playlist': 2,
@@ -154,7 +157,7 @@ const INDEX_READY_WAIT_MS = 5000;
 const URL_HEALTH_CHECK_TIMEOUT_MS = 3000;
 
 // resume 必须进入真实语音消息的固定控制匹配，否则停止后的「继续播放」无法恢复自动切歌（songloft-org/songloft#490）。
-const FIXED_CONTROL_COMMAND_TYPES = new Set(['set_play_mode', 'set_volume', 'favorite', 'next', 'previous', 'resume', 'stop', 'sleep_timer', 'cancel_sleep_timer', 'query_sleep_timer', 'play_index']);
+const FIXED_CONTROL_COMMAND_TYPES = new Set(['custom', 'set_play_mode', 'set_volume', 'favorite', 'next', 'previous', 'resume', 'stop', 'sleep_timer', 'cancel_sleep_timer', 'query_sleep_timer', 'play_index']);
 const SEARCH_COMMAND_TYPES = new Set(['play_song', 'play_playlist', 'play_artist']);
 const BUILTIN_STOP_KEYWORDS = ['暂停播放', '停止播放', '暂停音乐', '停一下', 'pause', 'stop', '暂停'];
 
@@ -664,7 +667,9 @@ export class MusicCommandService {
       return { matched: false, source: 'rule', executed: false, note: '未匹配到任何口令' };
     }
     const previewStart = Date.now();
-    const search = await this.previewSearch(result.command.type, result.argument);
+    const search = result.command.type === 'custom'
+      ? await this.previewCustomCommand(result.command)
+      : await this.previewSearch(result.command.type, result.argument);
     songloft.log.info(`[MusicCommandService] [Test] previewSearch done in ${Date.now() - previewStart}ms`);
     const execStart = Date.now();
     await this.executeCommand(result, accountId, deviceId, query);
@@ -678,6 +683,21 @@ export class MusicCommandService {
       search,
       executed: true,
     };
+  }
+
+  /** 自定义口令预览：取动作链里第一个点播类动作做搜索预览，其余动作仅实际执行。 */
+  private async previewCustomCommand(
+    command: VoiceCommand,
+  ): Promise<{ kind: 'song' | 'playlist'; found: boolean; detail: string } | null> {
+    const actions = Array.isArray(command.actions) ? command.actions : [];
+    for (const action of actions) {
+      if (!action || typeof action.type !== 'string') continue;
+      const value = action.value == null ? '' : String(action.value).trim();
+      if (action.type === 'play_song') return this.previewSearch('play_song', value, action.artist);
+      if (action.type === 'play_artist') return this.previewSearch('play_artist', value);
+      if (action.type === 'play_playlist') return this.previewSearch('play_playlist', value);
+    }
+    return null;
   }
 
   /** 搜索预览：按命令类型在本地索引查一遍，报告将命中的歌曲/歌单（不影响实际执行） */
@@ -789,8 +809,24 @@ export class MusicCommandService {
    * @param query - 用户说的话
    * @returns 匹配结果，null 表示未匹配
    */
+  /**
+   * 匹配候选 = 内置口令 + 自定义口令。
+   * 自定义口令独立存储（custom_voice_commands），读取失败不影响内置口令匹配。
+   */
+  private async loadMatchableCommands(): Promise<VoiceCommand[]> {
+    let custom: VoiceCommand[] = [];
+    try {
+      const raw = await this.configManager.getCustomVoiceCommands();
+      custom = sanitizeStoredCustomVoiceCommands(raw).filter(command => command.enabled !== false);
+    } catch (error) {
+      songloft.log.warn(`[MusicCommandService] Failed to load custom voice commands: ${String(error)}`);
+    }
+    const builtin = await this.configManager.getVoiceCommands();
+    return custom.length > 0 ? [...builtin, ...custom] : builtin;
+  }
+
   private async matchCommand(query: string, delayed: boolean): Promise<MatchResult | null> {
-    const commands = await this.configManager.getVoiceCommands();
+    const commands = await this.loadMatchableCommands();
     if (commands.length === 0) {
       return null;
     }
@@ -905,6 +941,9 @@ export class MusicCommandService {
     let playedSong: PlayedSong | null = null;
 
     switch (result.command.type) {
+      case 'custom':
+        playedSong = await this.executeCustomCommand(result.command, accountId, deviceId, context);
+        break;
       case 'play_playlist':
         await this.executePlayPlaylist(result.argument, accountId, deviceId);
         break;
@@ -948,10 +987,136 @@ export class MusicCommandService {
         await this.withSleepTimerResume(accountId, deviceId, () => this.executeQuerySleepTimer(accountId, deviceId), context.current);
         break;
       default:
-        songloft.log.warn(`[MusicCommandService] Unknown command type: ${result.command.type}`);
+        if (Array.isArray(result.command.actions) && result.command.actions.length > 0) {
+          // 兜底：type 缺失/未知但带动作链的历史数据也按自定义口令执行
+          playedSong = await this.executeCustomCommand(result.command, accountId, deviceId, context);
+        } else {
+          songloft.log.warn(`[MusicCommandService] Unknown command type: ${result.command.type}`);
+        }
     }
 
-    this.tryResumePlayback(result.command.type, wasPlaying, pm, accountId, deviceId);
+    if (result.command.type === 'custom' && this.isNonPlaybackCustomCommand(result.command)) {
+      // 自定义口令只调音量/播放模式/收藏时，与内置同类口令一样在语音打断后恢复原播放。
+      this.tryResumePlayback('set_volume', wasPlaying, pm, accountId, deviceId);
+    } else {
+      this.tryResumePlayback(result.command.type, wasPlaying, pm, accountId, deviceId);
+    }
+    return playedSong;
+  }
+
+  /** 动作链是否只包含不会切换播放内容的动作（音量/播放模式/收藏）。 */
+  private isNonPlaybackCustomCommand(command: VoiceCommand): boolean {
+    const actions = Array.isArray(command.actions) ? command.actions : [];
+    return actions.length > 0 && actions.every(action =>
+      action && (action.type === 'set_volume' || action.type === 'set_play_mode' || action.type === 'favorite'));
+  }
+
+  /**
+   * 执行自定义口令的动作链：按配置顺序依次执行，单个动作异常只记日志、不阻断后续动作。
+   * 与内置口令的差异：
+   * - set_volume 直接下发目标音量（内置音量口令由小爱原生处理，插件只读回）；
+   * - sleep_timer 允许纯数字（自动补「分钟」），并走与内置定时相同的播报前保护。
+   */
+  private async executeCustomCommand(
+    command: VoiceCommand,
+    accountId: string,
+    deviceId: string,
+    context: CommandContext = {},
+  ): Promise<PlayedSong | null> {
+    const actions = Array.isArray(command.actions) ? command.actions : [];
+    const keyword = command.keywords?.[0] || '';
+    songloft.log.info(`[MusicCommandService] custom command: keyword="${keyword}" actions=${actions.length}`);
+    let playedSong: PlayedSong | null = null;
+    let ok = 0;
+    let bad = 0;
+
+    for (const action of actions) {
+      if (!action || typeof action.type !== 'string') {
+        bad++;
+        continue;
+      }
+      const value = action.value == null ? '' : String(action.value).trim();
+      try {
+        switch (action.type) {
+          case 'play_playlist':
+            await this.executePlayPlaylist(value, accountId, deviceId);
+            break;
+          case 'play_artist':
+            playedSong = (await this.executePlayArtist(value, accountId, deviceId, context.current)) ?? playedSong;
+            break;
+          case 'play_song':
+            playedSong = (await this.executePlaySong(value, accountId, deviceId, action.artist)) ?? playedSong;
+            break;
+          case 'play_index':
+            await this.executePlayIndexNumber(Number(value) || 0, accountId, deviceId);
+            break;
+          case 'set_play_mode':
+            await this.executeSetPlayMode(accountId, deviceId, value);
+            break;
+          case 'set_volume': {
+            const volume = Number(value);
+            if (value !== '' && Number.isFinite(volume)) {
+              const target = Math.max(0, Math.min(100, Math.round(volume)));
+              const success = await this.minaService.setVolume(accountId, deviceId, target);
+              if (success) updateDeviceStatusCache(accountId, deviceId, { volume: target });
+              else songloft.log.warn(`[MusicCommandService] custom set_volume failed: target=${target}`);
+            } else {
+              await this.executeSetVolume(accountId, deviceId, 'absolute', value);
+            }
+            break;
+          }
+          case 'favorite':
+            await this.executeFavorite(accountId, deviceId, value === 'remove' ? 'remove' : 'add');
+            break;
+          case 'next':
+            await this.executeNext(accountId, deviceId);
+            break;
+          case 'previous':
+            await this.executePrevious(accountId, deviceId);
+            break;
+          case 'stop':
+            await this.executeStop(accountId, deviceId);
+            break;
+          case 'resume':
+            await this.executeResume(accountId, deviceId);
+            break;
+          case 'sleep_timer':
+            await this.withSleepTimerResume(
+              accountId,
+              deviceId,
+              () => this.executeSleepTimer(/^\d+$/.test(value) ? `${value}分钟` : value, accountId, deviceId),
+              context.current,
+            );
+            break;
+          case 'cancel_sleep_timer':
+            await this.withSleepTimerResume(
+              accountId,
+              deviceId,
+              () => this.executeCancelSleepTimer(accountId, deviceId),
+              context.current,
+            );
+            break;
+          case 'query_sleep_timer':
+            await this.withSleepTimerResume(
+              accountId,
+              deviceId,
+              () => this.executeQuerySleepTimer(accountId, deviceId),
+              context.current,
+            );
+            break;
+          default:
+            bad++;
+            songloft.log.warn(`[MusicCommandService] custom: unknown action type=${action.type}`);
+            continue;
+        }
+        ok++;
+      } catch (error) {
+        bad++;
+        songloft.log.warn(`[MusicCommandService] custom action failed type=${action.type} error=${String((error as any)?.message || error)}`);
+      }
+    }
+
+    songloft.log.info(`[MusicCommandService] custom command done ok=${ok} bad=${bad}`);
     return playedSong;
   }
 

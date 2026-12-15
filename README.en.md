@@ -25,6 +25,12 @@ Update the matching server and Lynx client together. Older GET/POST-only bridges
 
 This repository provides a smart-speaker integration example and host SDK scaffolding. It does not bundle third-party device protocols or account systems; users are responsible for compliant integration.
 
+## Custom voice commands
+
+Settings → Voice → Commands → Custom commands maps one spoken phrase to an ordered action chain (for example, "bedtime story" = play playlist "Audiobooks" → set volume to 25 → stop after 30 minutes). Actions include playing a playlist, artist or song (optionally with an artist for `play_song`), jumping to an index, changing playback mode, setting volume, adding/removing the favorite mark, next/previous/stop/resume, and sleep timer set/cancel/query.
+
+Each entry supports multiple trigger phrases, its own enable switch and an optional note. A matching phrase runs the actions in order; one failed action is logged and does not block later ones. Custom commands are stored separately, so saving or resetting built-in commands never overwrites them, and they win ties against built-in phrases of the same length at the same position.
+
 ## Device groups (multiple rooms)
 
 Controls on any member apply to the other speakers in its group. A group shares one playlist, index, playback mode, transition timer and random sequence.

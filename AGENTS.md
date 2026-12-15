@@ -34,6 +34,13 @@ npm run validate
 
 Node 22 的类型擦除参数用于直接导入 TS 的测试。构建会先生成词典/节假日数据，再构建前端、打包并编译 QuickJS 字节码；`static/index.html`、`dist/` 为忽略的构建产物，`static/` 中其余文件入库。前端变更另在 `frontend/` 执行 `npm run typecheck && npm run build && npm test`。涉及宿主播放接口、Range 或定时器时，在父仓库执行相应 Go 回归测试和 `make check`。
 
+## 自定义语音口令
+
+- 设置页「语音 → 口令 → 自定义口令」维护 `custom_voice_commands`（独立于内置 `voice_commands`，保存/恢复内置口令不会覆盖动作链）；路由 `GET/POST /custom-commands`，POST 整表覆盖，由 `src/voicecmd/custom.ts` 校验/归一化（动作类型白名单、音量 0-100、序号 ≥1），非法条目整批拒绝。
+- 结构：`{ type:'custom', keywords, actions:[{type,value?,artist?}], enabled, note? }`。匹配时与内置口令共用 `matchCommand` 的最长关键词规则，同位置同长度由 `COMMAND_PRIORITY.custom=0` 优先；`custom` 属于固定控制类型，命中后在 `processMessage` 立即执行动作链，不进搜索 / AI / 记忆。
+- `executeCustomCommand` 按顺序执行，单个动作异常只记 warn 不阻断后续；`set_volume` 直接 `minaService.setVolume` 下发（内置音量口令由小爱原生处理、只读回），空值才退化为读回；`sleep_timer` 纯数字补「分钟」并复用 `withSleepTimerResume`；仅含音量 / 播放模式 / 收藏的动作链沿用内置非播放控制的中断恢复逻辑。
+- 边界：自定义口令仅在语音口令开启时生效；`/voice-commands/test` 的预览取动作链里第一个点播类动作；AI 口令分析仍只读取内置口令。前端纯逻辑在 `frontend/src/customCommands.ts`，修改动作类型时需同步后端 `CUSTOM_ACTION_TYPES` 与前端 `CUSTOM_ACTION_META`。
+
 ## 公共宿主 API 使用经验
 
 - 宿主 `internal/jsplugin/assets/common.js` 末尾公开对象决定 `window.SongloftPlugin` 实际可用的成员；使用 `@songloft/client-sdk` 的 `SongloftPluginGlobal`，不要手写宿主 API 类型。
