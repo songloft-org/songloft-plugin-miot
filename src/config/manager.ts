@@ -33,6 +33,8 @@ const STORAGE_KEY_CONFIG = 'config';
 const STORAGE_KEY_ACCOUNTS = 'accounts';
 const STORAGE_KEY_WEBHOOKS = 'webhooks';
 const STORAGE_KEY_VOICE_COMMANDS = 'voice_commands';
+// 自定义口令独立存储：Web/App 保存内置口令时不会覆盖自定义动作链。
+const STORAGE_KEY_CUSTOM_VOICE_COMMANDS = 'custom_voice_commands';
 const STORAGE_KEY_PLAY_LOCAL_SONG_MIGRATED = 'voice_commands:play_local_song_migrated';
 const STORAGE_KEY_SCHEDULED_TASKS = 'scheduled_tasks';
 const STORAGE_KEY_SCHEDULE_LOGS = 'schedule_logs';
@@ -716,6 +718,16 @@ export class ConfigManager {
   /** 保存语音口令配置 */
   async saveVoiceCommands(commands: VoiceCommand[]): Promise<void> {
     await this.save(STORAGE_KEY_VOICE_COMMANDS, commands);
+  }
+
+  /** 获取自定义语音口令（一句口令触发一串动作） */
+  async getCustomVoiceCommands(): Promise<VoiceCommand[]> {
+    return this.load<VoiceCommand[]>(STORAGE_KEY_CUSTOM_VOICE_COMMANDS, []);
+  }
+
+  /** 保存自定义语音口令（整表覆盖；与内置 voice_commands 互不影响） */
+  async saveCustomVoiceCommands(commands: VoiceCommand[]): Promise<void> {
+    await this.save(STORAGE_KEY_CUSTOM_VOICE_COMMANDS, commands);
   }
 
   // ===== AI 配置 =====

@@ -9,6 +9,7 @@ import { ConfigManager } from '../config/manager';
 import type { ConversationMessage, DeviceConfig } from '../types';
 import { AIAnalyzer } from '../voicecmd/ai_analyzer';
 import { VoiceEngine } from '../voicecmd/engine';
+import { normalizeCustomVoiceCommands } from '../voicecmd/custom';
 import { aiModelsUrl, maskUrl } from '../utils/ai_url';
 import { requestAI } from '../utils/ai_request';
 import { aiRequestHeaders } from '../utils/ai_headers';
@@ -97,6 +98,8 @@ interface ModelInfo {
 /**
  * 注册语音口令相关路由
  * GET  /voice-commands → 获取语音口令配置
+ * GET  /custom-commands → 获取自定义语音口令（一句口令触发动作链）
+ * POST /custom-commands → 保存自定义语音口令
  * GET  /voice-commands/models → 获取可用模型列表（同时校验 API 连通性）
  * POST /voice-commands → 设置语音口令配置
  * POST /voice-commands/ai-test → 测试 AI 口令分析
@@ -119,6 +122,39 @@ export function registerVoiceCommandHandlers(
       return jsonResponse({
         success: true,
         data: { enabled: config.voice_command_enabled, commands },
+      });
+    } catch (e: any) {
+      return jsonResponse({ success: false, error: e.message || String(e) });
+    }
+  });
+
+  // GET /custom-commands - 获取自定义语音口令（独立于内置 voice_commands 存储）
+  router.get('/custom-commands', async (req: HTTPRequest) => {
+    try {
+      const commands = await configManager.getCustomVoiceCommands();
+      return jsonResponse({ success: true, data: { commands } });
+    } catch (e: any) {
+      return jsonResponse({ success: false, error: e.message || String(e) });
+    }
+  });
+
+  // POST /custom-commands - 保存自定义语音口令（整表覆盖，非法条目整批拒绝）
+  router.post('/custom-commands', async (req: HTTPRequest) => {
+    try {
+      const body = parseBody(req);
+      const normalized = normalizeCustomVoiceCommands(body?.commands);
+      if (!normalized.commands) {
+        return jsonResponse({ success: false, error: normalized.error || 'invalid commands' });
+      }
+      const commands = normalized.commands;
+      await configManager.saveCustomVoiceCommands(commands);
+      return jsonResponse({
+        success: true,
+        data: {
+          message: 'custom voice commands saved',
+          count: commands.length,
+          commands,
+        },
       });
     } catch (e: any) {
       return jsonResponse({ success: false, error: e.message || String(e) });

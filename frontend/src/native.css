@@ -2693,3 +2693,42 @@ text {
 .narrow .appbar-actions .sl-button-icon {
   width: 44px;
 }
+
+/* 自定义语音口令 */
+.custom-command-summary {
+  padding: 0 0 4px;
+}
+.custom-command-summary text {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--md-on-surface-variant);
+}
+.custom-command-actions {
+  justify-content: flex-start;
+  margin-top: 4px;
+}
+.custom-command-editor {
+  margin-top: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  background-color: var(--md-surface-container-high);
+}
+.custom-action-row {
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+  border-radius: 10px;
+  background-color: var(--md-surface-container);
+}
+.custom-action-head {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.custom-action-head > .sl-select-wrap {
+  flex: 1;
+  min-width: 0;
+}
+.custom-action-head > .sl-button {
+  flex: none;
+}

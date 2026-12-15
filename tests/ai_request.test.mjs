@@ -170,6 +170,7 @@ const { registerVoiceCommandHandlers } = loadSource('../src/handlers/voice_comma
   '../utils/ai_request': aiRequest,
   '../utils/ai_headers': aiHeaders,
   '../voicecmd/ai_analyzer': aiAnalyzer,
+  '../voicecmd/custom': loadSource('../src/voicecmd/custom.ts', {}),
 });
 
 function registerRoutes() {

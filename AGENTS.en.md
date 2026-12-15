@@ -34,6 +34,13 @@ npm run validate
 
 The Node 22 type-stripping flag is required for tests that import TS directly. Building first generates dictionaries/holiday data, then builds the frontend, packages assets, and compiles QuickJS bytecode. `static/index.html` and `dist/` are ignored build outputs. For frontend changes, also run `npm run typecheck && npm run build && npm test` in `frontend/`. Changes involving host playback APIs, Range, or timers require the related Go regressions and `make check` in the parent.
 
+## Custom voice commands
+
+- Settings → Voice → Commands → Custom commands maintains `custom_voice_commands` (separate from built-in `voice_commands`, so saving or resetting built-ins never overwrites action chains). Routes `GET/POST /custom-commands`; POST replaces the whole list and `src/voicecmd/custom.ts` validates/normalizes it (action type whitelist, volume 0-100, index ≥1); any malformed entry rejects the whole payload.
+- Shape: `{ type:'custom', keywords, actions:[{type,value?,artist?}], enabled, note? }`. Matching shares `matchCommand`'s longest-keyword rule with built-ins, and `COMMAND_PRIORITY.custom=0` breaks ties at the same position and length. `custom` is a fixed control type: a hit runs the action chain immediately in `processMessage` and skips search/AI/memory.
+- `executeCustomCommand` runs actions in order; one failed action logs a warning and does not block the rest. `set_volume` calls `minaService.setVolume` directly (built-in volume phrases are handled natively by XiaoAi and only read back); an empty value falls back to read-back. `sleep_timer` prefixes pure digits with "分钟" and reuses `withSleepTimerResume`. Chains containing only volume/play-mode/favorite actions keep the built-in non-playback interrupt-resume behavior.
+- Limits: custom commands only run when voice commands are enabled; `/voice-commands/test` previews the first play-style action in the chain; AI command analysis still reads only built-in commands. Frontend pure helpers live in `frontend/src/customCommands.ts`; keep backend `CUSTOM_ACTION_TYPES` and frontend `CUSTOM_ACTION_META` in sync when adding action types.
+
 ## Lessons from public host APIs
 
 - The public object at the end of the host's `internal/jsplugin/assets/common.js` determines the available `window.SongloftPlugin` members. Use `SongloftPluginGlobal` from `@songloft/client-sdk` instead of handwritten host API types.
