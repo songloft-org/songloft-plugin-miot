@@ -10,6 +10,11 @@
 
 ## 条目
 
+### 整表保存前确认已读取完整列表
+
+- 审查 [songloft-org/songloft-plugin-miot#167](https://github.com/songloft-org/songloft-plugin-miot/pull/167) 时，在 `8dfca5c` 的 Chromium 设置页把首次自定义口令请求返回改为 503。页面显示空表，新建一条口令并保存后，服务端原有口令被覆盖。
+- 保存整表的入口在读写失败后禁用提交，保留最近一次成功读到的列表。基于 `b2b5912` 的修复工作树在 Chromium 重放同一失败，重试读取后再新增，回读确认两条口令都存在。单测另覆盖服务端写入成功但客户端未收到响应时，重新读取前禁止再次保存。Seen 1× (2026-12-15)。
+
 ### 用当前口令开关核验 AI 分析结果
 
 - [songloft-org/songloft-plugin-miot#166](https://github.com/songloft-org/songloft-plugin-miot/issues/166) 的插件基线 `c0a1c08` 直接采用模型返回的动作，规则匹配也会把「分钟后关闭」子串用于「10分钟后关闭电视」。用本地模型夹具复现了 AI 测试返回高置信度的停播定时。

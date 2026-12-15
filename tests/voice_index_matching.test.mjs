@@ -51,7 +51,7 @@ const { MusicCommandService: VoiceEngine } = loadSource('../src/music/service.ts
   '../memory': {},
   '../sleep_timer': sleepTimer,
   '../voicecmd/defaults': defaults,
-  '../voicecmd/custom': loadSource('../src/voicecmd/custom.ts', {}),
+  '../voicecmd/custom': loadSource('../src/voicecmd/custom.ts', { '../sleep_timer': sleepTimer }),
   '../voicecmd/timer_intent': loadSource('../src/voicecmd/timer_intent.ts'),
 });
 

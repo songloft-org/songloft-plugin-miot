@@ -2,6 +2,28 @@
 
 export type SleepTimerMode = 'time' | 'songs';
 
+export function isValidSleepTimerValue(mode: SleepTimerMode, value: number): boolean {
+  return Number.isInteger(value) && value >= 1 && value <= (mode === 'time' ? 999 : 99);
+}
+
+/** Parse a saved action parameter independently of the phrase that triggered it. */
+export function parseCustomSleepTimer(text: string): { mode: SleepTimerMode; value: number } | null {
+  const parameter = chineseToNumber(text.trim()).replace(/\s*后\s*(?:(?:停止|暂停|关闭)(?:播放|音乐)?|停播?)$/, '');
+  if (/^(?:再?(?:听|播|播放)\s*)?\d+\s*首(?:歌)?$/.test(parameter)) {
+    const value = parseSongsCount(parameter);
+    return isValidSleepTimerValue('songs', value) ? { mode: 'songs', value } : null;
+  }
+
+  const duration = parameter.match(/^(\d+(?:\.\d+)?)\s*个?\s*小时(?:\s*(\d+)\s*分钟?)?$/);
+  let minutes = 0;
+  if (duration) {
+    minutes = Math.round(Number(duration[1]) * 60) + Number(duration[2] ?? 0);
+  } else if (/^(?:\d+(?:\s*分钟?)?|(?:[12]\s*个\s*)?半\s*个?\s*小时)$/.test(parameter)) {
+    minutes = parseTimeDuration(parameter.replace(/\s+/g, ''));
+  }
+  return isValidSleepTimerValue('time', minutes) ? { mode: 'time', value: minutes } : null;
+}
+
 export interface SleepTimerState {
   active: boolean;
   mode: SleepTimerMode;

@@ -32,6 +32,7 @@ import {
   confirmAction,
   deleteWebhook,
   loadConversationMessages,
+  loadCustomVoiceCommands,
   loadMemory,
   loadSearchProviders,
   loadVoiceData,
@@ -212,7 +213,9 @@ const pageState = {
     const sourceDrafts = reactive<Record<string, SearchSource>>({});
     const voiceCommandsExpanded = ref(false);
     const customCommandsExpanded = ref(false);
-    const customCommandSaving = ref(false);
+    const canEditCustomCommands = computed(
+      () => state.customVoiceCommandsStatus === 'ready',
+    );
     const customEditor = reactive<{
       open: boolean;
       index: number;
@@ -341,7 +344,7 @@ const pageState = {
           connectConversation();
         else disconnectConversation();
       });
-      await Promise.all([loadVoiceData(), loadSearchProviders()]);
+      await Promise.all([loadVoiceData(), loadCustomVoiceCommands(), loadSearchProviders()]);
       if (disposed) return;
       syncSourceDrafts();
       if (state.config.conversation_monitor_enabled && conversationVisible())
@@ -454,7 +457,7 @@ const pageState = {
         !(
           await confirmAction(
             '恢复默认口令',
-            '当前自定义口令词会被默认配置覆盖。',
+            '内置口令的关键词和启停状态会恢复为默认配置。',
             '恢复默认',
           )
         ).confirmed
@@ -479,6 +482,7 @@ const pageState = {
       }));
     }
     function openCustomCommandEditor(index: number): void {
+      if (!canEditCustomCommands.value) return;
       const command = index >= 0 ? state.customVoiceCommands[index] : null;
       customEditor.open = true;
       customEditor.index = command ? index : -1;
@@ -525,7 +529,7 @@ const pageState = {
       );
     }
     async function saveCustomCommandEditor(): Promise<void> {
-      if (customCommandSaving.value) return;
+      if (!canEditCustomCommands.value) return;
       const existing =
         customEditor.index >= 0
           ? state.customVoiceCommands[customEditor.index]
@@ -545,18 +549,16 @@ const pageState = {
       const commands = cloneCustomCommands();
       if (customEditor.index >= 0) commands[customEditor.index] = built.command;
       else commands.push(built.command);
-      customCommandSaving.value = true;
       customEditor.error = '';
       try {
         await saveCustomVoiceCommands(commands);
         customEditor.open = false;
       } catch (error) {
         customEditor.error = messageOf(error);
-      } finally {
-        customCommandSaving.value = false;
       }
     }
     async function removeCustomCommand(index: number): Promise<void> {
+      if (!canEditCustomCommands.value) return;
       const command = state.customVoiceCommands[index];
       if (!command) return;
       if (
@@ -570,9 +572,9 @@ const pageState = {
         ).confirmed
       )
         return;
+      if (!canEditCustomCommands.value || state.customVoiceCommands[index] !== command) return;
       const commands = cloneCustomCommands();
       commands.splice(index, 1);
-      customCommandSaving.value = true;
       try {
         await saveCustomVoiceCommands(commands);
         if (customEditor.open) {
@@ -581,24 +583,20 @@ const pageState = {
         }
       } catch (error) {
         notify(messageOf(error), 'error');
-      } finally {
-        customCommandSaving.value = false;
       }
     }
     async function setCustomCommandEnabled(
       index: number,
       enabled: boolean,
     ): Promise<void> {
+      if (!canEditCustomCommands.value) return;
       const commands = cloneCustomCommands();
       if (!commands[index]) return;
       commands[index].enabled = enabled;
-      customCommandSaving.value = true;
       try {
         await saveCustomVoiceCommands(commands);
       } catch (error) {
         notify(messageOf(error), 'error');
-      } finally {
-        customCommandSaving.value = false;
       }
     }
     async function setConversationEnabled(enabled: boolean): Promise<void> {
@@ -1010,7 +1008,8 @@ const pageState = {
       sourceDrafts,
       voiceCommandsExpanded,
       customCommandsExpanded,
-      customCommandSaving,
+      canEditCustomCommands,
+      loadCustomVoiceCommands,
       customEditor,
       customActionOptions,
       customActionMeta,
@@ -1723,6 +1722,21 @@ export default function VoiceSettings(props: any) {
             </NativeView>
             {vm.customCommandsExpanded ? (
               <NativeView className="voice-command-list">
+                {vm.state.customVoiceCommandsStatus === 'loading' ? (
+                  <NativeView className="empty-state">
+                    <text>正在读取自定义口令…</text>
+                  </NativeView>
+                ) : null}
+                {vm.state.customVoiceCommandsStatus === 'error' ? (
+                  <NativeView className="dependency-hint">
+                    <text>{displayText(vm.state.customVoiceCommandsError)}</text>
+                    <SlButton
+                      variant="text"
+                      label="重试读取"
+                      onClick={() => { void vm.loadCustomVoiceCommands(); }}
+                    ></SlButton>
+                  </NativeView>
+                ) : null}
                 {renderItems(
                   vm.state.customVoiceCommands,
                   (command, index) => (
@@ -1737,7 +1751,7 @@ export default function VoiceSettings(props: any) {
                         </NativeView>
                         <SlSwitch
                           modelValue={command.enabled !== false}
-                          disabled={vm.customCommandSaving}
+                          disabled={!vm.canEditCustomCommands}
                           ariaLabel={`启用自定义口令 ${vm.customCommandTitle(command)}`}
                           onUpdateModelValue={($event: any) => {
                             void vm.setCustomCommandEnabled(index, $event);
@@ -1764,7 +1778,7 @@ export default function VoiceSettings(props: any) {
                           variant="text"
                           label="编辑"
                           icon="edit"
-                          disabled={vm.customCommandSaving}
+                          disabled={!vm.canEditCustomCommands}
                           onClick={($event: any) => {
                             vm.openCustomCommandEditor(index);
                           }}
@@ -1773,7 +1787,7 @@ export default function VoiceSettings(props: any) {
                           variant="text"
                           label="删除"
                           icon="delete"
-                          disabled={vm.customCommandSaving}
+                          disabled={!vm.canEditCustomCommands}
                           onClick={($event: any) => {
                             void vm.removeCustomCommand(index);
                           }}
@@ -1782,7 +1796,7 @@ export default function VoiceSettings(props: any) {
                     </NativeView>
                   ),
                 )}
-                {!vm.state.customVoiceCommands.length ? (
+                {vm.canEditCustomCommands && !vm.state.customVoiceCommands.length ? (
                   <NativeView className="empty-state">
                     <text>暂无自定义口令</text>
                   </NativeView>
@@ -1793,7 +1807,7 @@ export default function VoiceSettings(props: any) {
                       variant="outlined"
                       label="新建自定义口令"
                       icon="add"
-                      disabled={vm.customCommandSaving}
+                      disabled={!vm.canEditCustomCommands}
                       onClick={($event: any) => {
                         vm.openCustomCommandEditor(-1);
                       }}
@@ -1859,7 +1873,7 @@ export default function VoiceSettings(props: any) {
                               <SlSelect
                                 modelValue={action.type}
                                 options={vm.customActionOptions}
-                                disabled={vm.customCommandSaving}
+                                disabled={!vm.canEditCustomCommands}
                                 aria-label={`动作 ${actionIndex + 1} 类型`}
                                 onUpdateModelValue={($event: any) => {
                                   const meta = vm.customActionMeta($event);
@@ -1881,7 +1895,7 @@ export default function VoiceSettings(props: any) {
                                 icon="delete"
                                 title="删除动作"
                                 disabled={
-                                  vm.customCommandSaving ||
+                                  !vm.canEditCustomCommands ||
                                   vm.customEditor.actions.length <= 1
                                 }
                                 onClick={($event: any) => {
@@ -1894,7 +1908,7 @@ export default function VoiceSettings(props: any) {
                               <SlSelect
                                 modelValue={action.value || 'random'}
                                 options={vm.CUSTOM_PLAY_MODE_OPTIONS}
-                                disabled={vm.customCommandSaving}
+                                disabled={!vm.canEditCustomCommands}
                                 aria-label={`动作 ${actionIndex + 1} 播放模式`}
                                 onUpdateModelValue={($event: any) => {
                                   vm.updateCustomAction(actionIndex, {
@@ -1908,7 +1922,7 @@ export default function VoiceSettings(props: any) {
                               <SlSelect
                                 modelValue={action.value || 'add'}
                                 options={vm.CUSTOM_FAVORITE_OPTIONS}
-                                disabled={vm.customCommandSaving}
+                                disabled={!vm.canEditCustomCommands}
                                 aria-label={`动作 ${actionIndex + 1} 收藏操作`}
                                 onUpdateModelValue={($event: any) => {
                                   vm.updateCustomAction(actionIndex, {
@@ -1943,6 +1957,7 @@ export default function VoiceSettings(props: any) {
                             ) : null}
                             {action.type === 'play_song' ? (
                               <SlInput
+                                disabled={!vm.canEditCustomCommands}
                                 modelValue={action.artist || ''}
                                 placeholder="歌手（可选）"
                                 aria-label={`动作 ${actionIndex + 1} 歌手`}
@@ -1961,7 +1976,7 @@ export default function VoiceSettings(props: any) {
                           variant="outlined"
                           label="添加动作"
                           icon="add"
-                          disabled={vm.customCommandSaving}
+                          disabled={!vm.canEditCustomCommands}
                           onClick={($event: any) => {
                             vm.addCustomAction();
                           }}
@@ -1981,7 +1996,7 @@ export default function VoiceSettings(props: any) {
                         variant="filled"
                         label="保存口令"
                         icon="save"
-                        disabled={vm.customCommandSaving}
+                        disabled={!vm.canEditCustomCommands}
                         onClick={($event: any) => {
                           void vm.saveCustomCommandEditor();
                         }}
@@ -1989,7 +2004,7 @@ export default function VoiceSettings(props: any) {
                       <SlButton
                         variant="text"
                         label="取消"
-                        disabled={vm.customCommandSaving}
+                        disabled={!vm.canEditCustomCommands}
                         onClick={($event: any) => {
                           vm.closeCustomCommandEditor();
                         }}

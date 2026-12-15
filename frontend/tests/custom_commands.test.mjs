@@ -133,3 +133,51 @@ test("describe helpers render readable summaries for cards", () => {
   );
   assert.ok(CUSTOM_ACTION_META.some(item => item.type === "set_volume"));
 });
+
+test("a failed custom command read keeps the last list and blocks full-table writes until retry", async () => {
+  const existing = { keywords: ["existing"], type: "custom", actions: [{ type: "next" }] };
+  const newCommand = { keywords: ["new"], type: "custom", actions: [{ type: "stop" }] };
+  let remote = [existing];
+  let readError = false;
+  let writeError = false;
+  let writes = 0;
+  const loadStore = loader({
+    "@songloft/lynx-plugin-sdk": {},
+    "@vue/reactivity": {
+      reactive: (value) => value,
+      computed: (read) => ({ get value() { return read(); } }),
+    },
+    "./socket": {},
+    "./api": {
+      get: async () => {
+        if (readError) throw new Error("fixture read failure");
+        return { commands: remote };
+      },
+      post: async (_path, body) => {
+        writes++;
+        remote = body.commands;
+        if (writeError) throw new Error("fixture lost write response");
+        return { commands: remote };
+      },
+      messageOf: (error) => error.message,
+    },
+  });
+  const { loadCustomVoiceCommands, saveCustomVoiceCommands, state } = loadStore("../frontend/src/store.ts");
+  await loadCustomVoiceCommands();
+  readError = true;
+  await loadCustomVoiceCommands();
+  assert.equal(state.customVoiceCommandsStatus, "error");
+  assert.deepEqual(state.customVoiceCommands, [existing]);
+  await assert.rejects(saveCustomVoiceCommands([newCommand]));
+  assert.equal(writes, 0);
+  readError = false;
+  await loadCustomVoiceCommands();
+  writeError = true;
+  await assert.rejects(saveCustomVoiceCommands([...state.customVoiceCommands, newCommand]));
+  assert.equal(state.customVoiceCommandsStatus, "error");
+  await assert.rejects(saveCustomVoiceCommands([existing]));
+  assert.equal(writes, 1);
+  await loadCustomVoiceCommands();
+  assert.deepEqual(state.customVoiceCommands, [existing, newCommand]);
+  assert.deepEqual(remote, [existing, newCommand]);
+});

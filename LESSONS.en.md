@@ -10,6 +10,11 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Confirm the full list was loaded before replacing it
+
+- While reviewing [songloft-org/songloft-plugin-miot#167](https://github.com/songloft-org/songloft-plugin-miot/pull/167), we injected a 503 on the first custom-command read in Chromium on `8dfca5c`. Settings displayed an empty list. Creating and saving a command erased the existing command on the server.
+- Disable full-list writes after read or write failures and keep the last successfully loaded list. The fix on top of `b2b5912` replayed the same failure in Chromium. Retrying the read and then creating a command preserved both entries on the server. A unit test also covers a committed write whose response was lost, requiring a fresh read before a second save. Seen 1× (2026-12-15).
+
 ### Check AI analysis results against the current voice command switches
 
 - On plugin baseline `c0a1c08`, the analyzer accepted the model's action directly. Keyword matching also read the substring “分钟后关闭” (turn off in minutes) as a timer in “10分钟后关闭电视” (turn off the TV in 10 minutes). A local model fixture reproduced the high-confidence sleep timer in the AI test. [songloft-org/songloft-plugin-miot#166](https://github.com/songloft-org/songloft-plugin-miot/issues/166)

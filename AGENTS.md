@@ -36,10 +36,10 @@ Node 22 的类型擦除参数用于直接导入 TS 的测试。构建会先生�
 
 ## 自定义语音口令
 
-- 设置页「语音 → 口令 → 自定义口令」维护 `custom_voice_commands`（独立于内置 `voice_commands`，保存/恢复内置口令不会覆盖动作链）；路由 `GET/POST /custom-commands`，POST 整表覆盖，由 `src/voicecmd/custom.ts` 校验/归一化（动作类型白名单、音量 0-100、序号 ≥1），非法条目整批拒绝。
+- 设置页「语音 → 口令 → 自定义口令」维护独立的 `custom_voice_commands`；路由 `GET/POST /custom-commands`，POST 整表覆盖，非法条目整批拒绝。页面只有成功读到完整列表后才允许编辑，读写失败后须重新读取才能保存。
 - 结构：`{ type:'custom', keywords, actions:[{type,value?,artist?}], enabled, note? }`。匹配时与内置口令共用 `matchCommand` 的最长关键词规则，同位置同长度由 `COMMAND_PRIORITY.custom=0` 优先；`custom` 属于固定控制类型，命中后在 `processMessage` 立即执行动作链，不进搜索 / AI / 记忆。
-- `executeCustomCommand` 按顺序执行，单个动作异常只记 warn 不阻断后续；`set_volume` 直接 `minaService.setVolume` 下发（内置音量口令由小爱原生处理、只读回），空值才退化为读回；`sleep_timer` 纯数字补「分钟」并复用 `withSleepTimerResume`；仅含音量 / 播放模式 / 收藏的动作链沿用内置非播放控制的中断恢复逻辑。
-- 边界：自定义口令仅在语音口令开启时生效；`/voice-commands/test` 的预览取动作链里第一个点播类动作；AI 口令分析仍只读取内置口令。前端纯逻辑在 `frontend/src/customCommands.ts`，修改动作类型时需同步后端 `CUSTOM_ACTION_TYPES` 与前端 `CUSTOM_ACTION_META`。
+- `executeCustomCommand` 按顺序执行并在每个动作前检查语音任务是否仍然有效。单个动作异常只记 warn，后续动作继续。自定义音量成功下发后同步设备分组，空值沿用读回。定时参数在前端、保存和执行时使用同一解析，范围为 1–999 分钟或 1–99 首，纯数字按分钟处理。定时动作复用 `withSleepTimerResume`。
+- 实际语音仅在口令开启时运行自定义动作链。`/voice-commands/test` 命中自定义口令时直接执行动作链，预览取第一个点播动作。修改动作类型时需同步后端 `CUSTOM_ACTION_TYPES` 与前端 `CUSTOM_ACTION_META`。
 
 ## 公共宿主 API 使用经验
 

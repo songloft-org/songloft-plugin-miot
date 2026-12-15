@@ -23,7 +23,7 @@ import { updateDeviceStatusCache } from '../handlers/playlist';
 import { callHostAPI, getHostAPIBaseUrl } from '../utils/http';
 import { findFavoritesPlaylist } from '../utils/favorites';
 import { MemoryService } from '../memory';
-import { parseTimeDuration, parseSongsCount, parseSongIndex, detectSleepTimerMode, formatRemaining } from '../sleep_timer';
+import { parseTimeDuration, parseSongsCount, parseSongIndex, detectSleepTimerMode, formatRemaining, parseCustomSleepTimer } from '../sleep_timer';
 import type { PlaylistManager } from '../player/manager';
 import type { SongLocation } from '../indexing/manager';
 import type { MemoryRecord } from '../memory';
@@ -623,7 +623,12 @@ export class MusicCommandService {
       return { matched: false, source: 'none', executed: false, note: '未找到设备对应的账号，请先选择有效设备' };
     }
 
-    // AI 路径（与 handleMessage 一致：高置信度且识别到有效 action 才执行）
+    const rule = await this.matchRuleCommand(q);
+    if (rule?.command.type === 'custom') {
+      return this.testRule(rule, q, acc, deviceId);
+    }
+
+    // 其他诊断继续展示 AI 分析与规则兜底。
     const aiConfig = await this.configManager.getAIConfig();
     if (aiConfig.enabled) {
       const aiStart = Date.now();
@@ -645,7 +650,7 @@ export class MusicCommandService {
         };
       }
       // AI 未达标 → 回退规则匹配，同时把 AI 结果带回给前端展示
-      const ruleRes = await this.testRule(q, acc, deviceId);
+      const ruleRes = await this.testRule(rule, q, acc, deviceId);
       ruleRes.ai = aiResult
         ? { action: aiResult.action, confidence: aiResult.confidence, params: aiResult.params }
         : null;
@@ -655,14 +660,12 @@ export class MusicCommandService {
       return ruleRes;
     }
 
-    return await this.testRule(q, acc, deviceId);
+    return this.testRule(rule, q, acc, deviceId);
   }
 
   /** 规则匹配测试：匹配 + 执行 + 返回诊断 */
-  private async testRule(query: string, accountId: string, deviceId: string): Promise<CommandTestResult> {
+  private async testRule(result: MatchResult | null, query: string, accountId: string, deviceId: string): Promise<CommandTestResult> {
     const ruleStart = Date.now();
-    const result = await this.matchRuleCommand(query);
-    songloft.log.info(`[MusicCommandService] [Test] rule match done in ${Date.now() - ruleStart}ms → ${result ? `type=${result.command.type} keyword="${result.keyword}" argument="${result.argument}"` : 'no match'}`);
     if (!result) {
       return { matched: false, source: 'rule', executed: false, note: '未匹配到任何口令' };
     }
@@ -995,6 +998,7 @@ export class MusicCommandService {
         }
     }
 
+    if (context.current?.() === false) return playedSong;
     if (result.command.type === 'custom' && this.isNonPlaybackCustomCommand(result.command)) {
       // 自定义口令只调音量/播放模式/收藏时，与内置同类口令一样在语音打断后恢复原播放。
       this.tryResumePlayback('set_volume', wasPlaying, pm, accountId, deviceId);
@@ -1031,6 +1035,7 @@ export class MusicCommandService {
     let bad = 0;
 
     for (const action of actions) {
+      if (context.current?.() === false) break;
       if (!action || typeof action.type !== 'string') {
         bad++;
         continue;
@@ -1058,15 +1063,17 @@ export class MusicCommandService {
             if (value !== '' && Number.isFinite(volume)) {
               const target = Math.max(0, Math.min(100, Math.round(volume)));
               const success = await this.minaService.setVolume(accountId, deviceId, target);
-              if (success) updateDeviceStatusCache(accountId, deviceId, { volume: target });
-              else songloft.log.warn(`[MusicCommandService] custom set_volume failed: target=${target}`);
+              if (context.current?.() === false) return playedSong;
+              if (!success) throw new Error(`设置音量失败：${target}`);
+              updateDeviceStatusCache(accountId, deviceId, { volume: target });
+              await this.groupCoordinator?.fanOutSetVolume(accountId, deviceId, target);
             } else {
               await this.executeSetVolume(accountId, deviceId, 'absolute', value);
             }
             break;
           }
           case 'favorite':
-            await this.executeFavorite(accountId, deviceId, value === 'remove' ? 'remove' : 'add');
+            await this.executeFavorite(accountId, deviceId, value === 'remove' ? 'remove' : 'add', context.current);
             break;
           case 'next':
             await this.executeNext(accountId, deviceId);
@@ -1080,14 +1087,18 @@ export class MusicCommandService {
           case 'resume':
             await this.executeResume(accountId, deviceId);
             break;
-          case 'sleep_timer':
+          case 'sleep_timer': {
+            const timer = parseCustomSleepTimer(value);
+            if (!timer) throw new Error('定时参数无效或超出范围');
+            const duration = timer.mode === 'time' ? `${timer.value}分钟` : `${timer.value}首`;
             await this.withSleepTimerResume(
               accountId,
               deviceId,
-              () => this.executeSleepTimer(/^\d+$/.test(value) ? `${value}分钟` : value, accountId, deviceId),
+              () => this.executeSleepTimer(duration, accountId, deviceId),
               context.current,
             );
             break;
+          }
           case 'cancel_sleep_timer':
             await this.withSleepTimerResume(
               accountId,
@@ -2116,7 +2127,7 @@ export class MusicCommandService {
   /**
    * 执行收藏/取消收藏当前歌曲
    */
-  private async executeFavorite(accountId: string, deviceId: string, action: string): Promise<void> {
+  private async executeFavorite(accountId: string, deviceId: string, action: string, current?: () => boolean): Promise<void> {
     const pm = this.playlistManagerMap.get(accountId, deviceId);
     const song = pm?.getCurrentSong();
     if (!song) {
@@ -2127,6 +2138,7 @@ export class MusicCommandService {
 
     try {
       const playlists = await songloft.playlists.list();
+      if (current?.() === false) return;
       const favPlaylist = findFavoritesPlaylist(playlists);
       if (!favPlaylist) {
         songloft.log.warn('[MusicCommandService] Favorite: built-in favorites playlist not found');
@@ -2145,6 +2157,7 @@ export class MusicCommandService {
         await this.minaService.textToSpeech(accountId, deviceId, `已收藏${songTitle}`);
       }
     } catch (e) {
+      if (current?.() === false) return;
       songloft.log.error(`[MusicCommandService] Favorite failed: ${String(e)}`);
       await this.minaService.textToSpeech(accountId, deviceId, '收藏操作失败');
     }

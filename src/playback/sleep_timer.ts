@@ -1,6 +1,6 @@
 import type { MinaService } from '../service/service';
 import type { PlaylistManagerMap } from '../player/manager';
-import { SleepTimer } from '../sleep_timer';
+import { SleepTimer, isValidSleepTimerValue } from '../sleep_timer';
 export class SleepTimerService {
   private timers = new Map<string, SleepTimer>();
   constructor(private players: PlaylistManagerMap, private devices: MinaService) { }
@@ -25,7 +25,7 @@ export class SleepTimerService {
     return active;
   }
   set(account: string, device: string, mode: 'time' | 'songs', value: number): ReturnType<SleepTimerService['get']> {
-    if (!Number.isInteger(value) || value < 1 || value > (mode === 'time' ? 999 : 99))
+    if (!isValidSleepTimerValue(mode, value))
       throw new Error('定时参数超出范围');
     const key = this.key(account, device);
     this.timers.get(key)?.cancel();

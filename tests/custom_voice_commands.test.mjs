@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loader } from './chat_loader.mjs';
+import { deferred, loader } from './chat_loader.mjs';
 
 const logs = [];
 const storage = new Map();
@@ -36,7 +36,6 @@ const loadService = loader({
   '../utils/http': { getHostAPIBaseUrl: async () => 'http://host', getHostBaseUrl: async () => 'http://host' },
   '../utils/favorites': {},
   '../memory': {},
-  '../sleep_timer': {},
 });
 const { MusicCommandService } = loadService('../src/music/service.ts');
 
@@ -116,7 +115,10 @@ test('normalizeCustomVoiceCommands rejects malformed payloads instead of saving 
     [{ keywords: ['x'], actions: [{ type: 'set_volume', value: '101' }] }],
     [{ keywords: ['x'], actions: [{ type: 'set_volume', value: 'abc' }] }],
     [{ keywords: ['x'], actions: [{ type: 'play_index', value: '0' }] }],
+    [{ keywords: ['x'], actions: [{ type: 'play_index', value: '9007199254740992' }] }],
     [{ keywords: ['x'], actions: [{ type: 'set_play_mode', value: 'shuffle' }] }],
+    [{ keywords: ['x'], actions: [{ type: 'set_play_mode', value: 'toString' }] }],
+    [{ keywords: ['x'], actions: [{ type: 'favorite', value: 'toString' }] }],
     [{ keywords: ['x'], actions: [{ type: 'sleep_timer', value: '' }] }],
   ];
   for (const payload of invalid) {
@@ -356,6 +358,94 @@ test('volume-only custom command resumes interrupted playback like built-in non-
   assert.deepEqual(calls, [
     ['setVolume', 'acc', 'dev', 20],
     ['tryResumePlayback', 'set_volume', true, true, 'acc', 'dev'],
+  ]);
+});
+
+test('a superseded chain leaves timers, group volume and resume alone', async () => {
+  const { engine, calls } = executableEngine();
+  const firstAction = deferred();
+  let active = true;
+  let timerActive = true;
+  engine.minaService.setVolume = () => firstAction.promise;
+  engine.groupCoordinator = {
+    fanOutSetVolume: async () => calls.push(['fan-out']),
+  };
+  engine.cancelPendingResume = () => calls.push(['cancel resume']);
+  engine.cancelSleepTimer = () => { timerActive = false; };
+  engine.tryResumePlayback = () => calls.push(['resume']);
+
+  const command = normalizeOne({
+    keywords: ['晚安'],
+    actions: [{ type: 'set_volume', value: '25' }, { type: 'stop' }],
+  });
+  const running = engine.executeCommand({ command, keyword: '晚安', argument: '' }, 'acc', 'dev', '晚安', {
+    current: () => active,
+  });
+  active = false;
+  firstAction.resolve(true);
+  await running;
+  assert.equal(timerActive, true);
+  assert.deepEqual(calls, []);
+});
+
+test('custom absolute volume reaches group followers before a later action', async () => {
+  const { engine, calls } = executableEngine();
+  engine.groupCoordinator = {
+    fanOutSetVolume: async (account, device, volume) => {
+      assert.equal(device, 'dev');
+      await engine.minaService.setVolume(account, 'follower', volume);
+    },
+  };
+  const command = normalizeOne({
+    keywords: ['小声点'],
+    actions: [{ type: 'set_volume', value: '25' }, { type: 'next' }],
+  });
+  await engine.executeCommand({ command, keyword: '小声点', argument: '' }, 'acc', 'dev');
+  assert.deepEqual(calls, [
+    ['setVolume', 'acc', 'dev', 25],
+    ['setVolume', 'acc', 'follower', 25],
+    ['next'],
+  ]);
+});
+
+test('voice test executes the matching custom chain before consulting AI', async () => {
+  const { engine, calls } = executableEngine();
+  engine.configManager = {
+    getVoiceCommands: async () => [],
+    getCustomVoiceCommands: async () => [
+      normalizeOne({ keywords: ['继续播放'], actions: [{ type: 'set_volume', value: '20' }] }),
+    ],
+    getAIConfig: async () => ({ enabled: true }),
+  };
+  engine.aiAnalyzer = { analyze: async () => ({ action: 'resume', confidence: 'high' }) };
+  const result = await engine.testCommand('继续播放', 'dev', 'acc');
+  assert.equal(result.commandType, 'custom');
+  assert.deepEqual(calls, [['setVolume', 'acc', 'dev', 20]]);
+});
+
+test('saved timers use the same ranges at validation and execution', async () => {
+  const { engine, calls } = executableEngine();
+  for (const value of ['abc', '0', '-1分钟', '1000', '100首']) {
+    const input = [{ keywords: ['晚安'], actions: [{ type: 'sleep_timer', value }] }];
+    assert.match(normalizeCustomVoiceCommands(input).error ?? '', /第 1 个动作/);
+  }
+  const command = normalizeOne({
+    keywords: ['晚安'],
+    actions: [
+      { type: 'sleep_timer', value: '一个半小时' },
+      { type: 'sleep_timer', value: '再听三首后停播' },
+      { type: 'sleep_timer', value: '999' },
+      { type: 'sleep_timer', value: '99首' },
+    ],
+  });
+  // 已有坏参数依然允许下一项执行。
+  command.actions.unshift({ type: 'sleep_timer', value: '1000' });
+  await engine.executeCommand({ command, keyword: '晚安', argument: '' }, 'acc', 'dev');
+  assert.deepEqual(calls.filter(([name]) => name === 'sleep_timer'), [
+    ['sleep_timer', '90分钟'],
+    ['sleep_timer', '3首'],
+    ['sleep_timer', '999分钟'],
+    ['sleep_timer', '99首'],
   ]);
 });
 

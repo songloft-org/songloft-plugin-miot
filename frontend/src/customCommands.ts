@@ -1,5 +1,6 @@
 // 自定义语音口令的前端元数据与草稿校验（与设置页解耦，便于单测）
 import type { CustomVoiceAction, VoiceCommand } from "./types";
+import { parseCustomSleepTimer } from "../../src/sleep_timer";
 
 export type CustomActionValueKind = "none" | "text" | "number" | "mode" | "favorite";
 
@@ -19,7 +20,7 @@ export const CUSTOM_ACTION_META: CustomActionMeta[] = [
   { type: "set_volume", label: "设置音量", valueKind: "number", placeholder: "0 - 100" },
   { type: "set_play_mode", label: "播放模式", valueKind: "mode" },
   { type: "favorite", label: "收藏当前歌曲", valueKind: "favorite" },
-  { type: "sleep_timer", label: "定时停止", valueKind: "text", placeholder: "分钟数，如 30" },
+  { type: "sleep_timer", label: "定时停止", valueKind: "text", placeholder: "如 30 分钟或 3 首" },
   { type: "next", label: "下一首", valueKind: "none" },
   { type: "previous", label: "上一首", valueKind: "none" },
   { type: "stop", label: "停止播放", valueKind: "none" },
@@ -117,14 +118,17 @@ export function buildCustomCommand(
     }
     if (type === "play_index") {
       const position = Number(value);
-      if (!/^\d+$/.test(value) || !Number.isInteger(position) || position <= 0) {
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(position) || position <= 0) {
         return { error: `第 ${index + 1} 个动作「跳到第几首」需为从 1 开始的整数` };
       }
       actions.push({ type, value: String(position) });
       continue;
     }
+    if (type === "sleep_timer" && !parseCustomSleepTimer(value)) {
+      return { error: `第 ${index + 1} 个动作「定时停止」需为 1–999 分钟或 1–99 首` };
+    }
     if (type === "set_play_mode") {
-      if (!PLAY_MODE_LABELS[value]) {
+      if (typeof PLAY_MODE_LABELS[value] !== "string") {
         return { error: `第 ${index + 1} 个动作「播放模式」取值无效` };
       }
       actions.push({ type, value });

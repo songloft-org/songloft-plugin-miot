@@ -4,6 +4,7 @@
 // 一句口令可触发一串按顺序执行的动作（如：播放歌单 → 设置音量 → 开启定时停止）。
 
 import type { CustomVoiceAction, VoiceCommand } from '../types';
+import { parseCustomSleepTimer } from '../sleep_timer';
 
 /** 自定义口令支持的动作类型（与 MusicCommandService.executeCustomCommand 的分派保持一致）。 */
 export const CUSTOM_ACTION_TYPES = [
@@ -94,7 +95,7 @@ function normalizeAction(input: unknown): { action: CustomVoiceAction } | { erro
     }
     case 'play_index': {
       const index = Number(rawValue);
-      if (!/^\d+$/.test(rawValue) || !Number.isInteger(index) || index <= 0) {
+      if (!/^\d+$/.test(rawValue) || !Number.isSafeInteger(index) || index <= 0) {
         return { error: 'play_index 的 value 必须是从 1 开始的整数（第几首）' };
       }
       action.value = String(index);
@@ -102,7 +103,7 @@ function normalizeAction(input: unknown): { action: CustomVoiceAction } | { erro
     }
     case 'set_play_mode': {
       const canonical = PLAY_MODE_ALIASES[rawValue];
-      if (!canonical) {
+      if (typeof canonical !== 'string') {
         return { error: 'set_play_mode 的 value 必须是 order/random/single/loop/singlePlay 之一' };
       }
       action.value = canonical;
@@ -118,12 +119,14 @@ function normalizeAction(input: unknown): { action: CustomVoiceAction } | { erro
     }
     case 'favorite': {
       const canonical = FAVORITE_ALIASES[rawValue];
-      if (!canonical) return { error: 'favorite 的 value 只能是 add 或 remove' };
+      if (typeof canonical !== 'string') return { error: 'favorite 的 value 只能是 add 或 remove' };
       action.value = canonical;
       break;
     }
     case 'sleep_timer': {
-      if (!rawValue) return { error: 'sleep_timer 需要填写时长（如 30 或 30分钟）或曲目数（如 3首）' };
+      if (!parseCustomSleepTimer(rawValue)) {
+        return { error: '定时停止需要填写 1–999 分钟（如 30 或 30分钟）或 1–99 首（如 3首）' };
+      }
       action.value = rawValue;
       break;
     }
