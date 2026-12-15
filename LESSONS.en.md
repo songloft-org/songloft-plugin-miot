@@ -10,6 +10,12 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Check AI analysis results against the current voice command switches
+
+- On plugin baseline `c0a1c08`, the analyzer accepted the model's action directly. Keyword matching also read the substring “分钟后关闭” (turn off in minutes) as a timer in “10分钟后关闭电视” (turn off the TV in 10 minutes). A local model fixture reproduced the high-confidence sleep timer in the AI test. [songloft-org/songloft-plugin-miot#166](https://github.com/songloft-org/songloft-plugin-miot/issues/166)
+- Check timer intent against the original utterance and read the voice command table after the model responds. Check the individual switch for parameterized actions. Verify `unknown`, confirmation speech, and timer state across the AI test, voice handler, and execution test. Also verify that a disabled delayed stop cannot fall through to immediate stop. Install the QuickJS bytecode package on a temporary Songloft backend, save the switches via HTTP, and verify household timers, music timers, and song requests. Testing with the reported model and physical speaker remains pending. Seen 1× (2026-12-15).
+- The same-day review reproduced unintended stops with leading phrases, compound durations, and coordinated actions. It also reproduced incorrect rejection of “停止播放，辛苦了” and “暂停一下音乐”. Check the clause that contains the timed action and verify the text following a generic keyword in both exact and fuzzy matching. Regressions cover negation, song-count timers, song titles containing household commands, independent command switches, and the absence of stop confirmations or timers for rejected requests. The Seen count stays the same.
+
 ### Verify lyric density by counting fully visible rows
 
 - For [songloft-org/songloft#637](https://github.com/songloft-org/songloft/issues/637), plugin baseline `f3ea3d6` set a fixed minimum row height of 48 px. That minimum limits how many lines fit even when the font shrinks. Let row height follow font size and vertical padding while preserving the default appearance.

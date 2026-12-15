@@ -27,6 +27,7 @@ const { AIAnalyzer } = loadSource('../src/voicecmd/ai_analyzer.ts', {
   '../utils/ai_request': aiRequest,
   '../utils/ai_headers': aiHeaders,
   '../utils/ai_thinking': loadSource('../src/utils/ai_thinking.ts', { './ai_url': aiUrl }),
+  './timer_intent': loadSource('../src/voicecmd/timer_intent.ts', {}),
 });
 
 // Global songloft stub for logging in tests
@@ -38,7 +39,8 @@ globalThis.songloft = {
   },
 };
 
-const analyzer = new AIAnalyzer();
+const { getDefaultVoiceCommands } = loadSource('../src/voicecmd/defaults.ts', {});
+const analyzer = new AIAnalyzer(async () => getDefaultVoiceCommands());
 
 // Case 1: Pure JSON (standard)
 {

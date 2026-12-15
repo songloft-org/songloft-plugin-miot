@@ -224,7 +224,7 @@ export function registerVoiceCommandHandlers(
 
       // 测试时强制启用（忽略 saved enabled 状态）
       aiConfig.enabled = true;
-      const analyzer = new AIAnalyzer();
+      const analyzer = new AIAnalyzer(() => configManager.getVoiceCommands());
       const start = Date.now();
       //严格模式，失败则抛出异常
       const result = await analyzer.strictAnalyze(query, aiConfig);

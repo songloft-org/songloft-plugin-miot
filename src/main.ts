@@ -170,8 +170,9 @@ async function onInit(): Promise<void> {
     minaService,
     playlistManagerMap,
     indexingManager,
-    new AIAnalyzer((run, current, scope) =>
-      aiClient.foregroundRequest(run, current, scope),
+    new AIAnalyzer(
+      () => configManager.getVoiceCommands(),
+      (run, current, scope) => aiClient.foregroundRequest(run, current, scope),
     ),
     memoryService,
     groupCoordinator,

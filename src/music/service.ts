@@ -16,6 +16,7 @@ import { IndexingManager } from '../indexing/manager';
 import { GroupCoordinator } from '../group/coordinator';
 import { URLBuilder } from '../player/url_builder';
 import { AIAnalyzer } from '../voicecmd/ai_analyzer';
+import { hasNonMusicTimerSuffix, hasTimerDelay, shouldIgnoreTimerRequest } from '../voicecmd/timer_intent';
 import { OnlineSearcher } from '../voicecmd/online_searcher';
 import { updateDeviceStatusCache } from '../handlers/playlist';
 import { callHostAPI, getHostAPIBaseUrl } from '../utils/http';
@@ -243,7 +244,7 @@ export class MusicCommandService {
     this.minaService = minaService;
     this.playlistManagerMap = playlistManagerMap;
     this.indexingManager = indexingManager;
-    this.aiAnalyzer = aiAnalyzer || new AIAnalyzer();
+    this.aiAnalyzer = aiAnalyzer || new AIAnalyzer(() => configManager.getVoiceCommands());
     this.groupCoordinator = groupCoordinator;
     this.onlineSearcher = new OnlineSearcher(configManager, groupCoordinator);
     this.memoryService = memoryService || new MemoryService();
@@ -777,7 +778,9 @@ export class MusicCommandService {
 
   /** 真实语音与规则测试共用匹配；内置停止仅在所有已启用口令都未命中时兜底。 */
   private async matchRuleCommand(query: string): Promise<MatchResult | null> {
-    return await this.matchCommand(query) ?? this.matchBuiltinStopCommand(query);
+    if (shouldIgnoreTimerRequest(query)) return null;
+    const delayed = hasTimerDelay(query);
+    return await this.matchCommand(query, delayed) ?? (delayed ? null : this.matchBuiltinStopCommand(query));
   }
 
   /**
@@ -786,14 +789,14 @@ export class MusicCommandService {
    * @param query - 用户说的话
    * @returns 匹配结果，null 表示未匹配
    */
-  private async matchCommand(query: string): Promise<MatchResult | null> {
+  private async matchCommand(query: string, delayed: boolean): Promise<MatchResult | null> {
     const commands = await this.configManager.getVoiceCommands();
     if (commands.length === 0) {
       return null;
     }
 
     const enabledCommands = commands
-      .filter(cmd => cmd.enabled && !isIntercomCommandType(cmd.type))
+      .filter(cmd => cmd.enabled && !isIntercomCommandType(cmd.type) && !(delayed && cmd.type === 'stop'))
       .map(cmd => ({
         cmd,
         priority: COMMAND_PRIORITY[cmd.type] ?? 99,
@@ -837,12 +840,14 @@ export class MusicCommandService {
           if (item.cmd.type === 'play_index' && parseSongIndex(query.slice(idx)) <= 0) continue;
           const kwLen = Array.from(keyword).length;
           if (kwLen > bestKeywordLen || (kwLen === bestKeywordLen && item.priority < bestPriority)) {
+            const argument = query.slice(idx + keyword.length).trim();
+            if (item.cmd.type === 'sleep_timer' && hasNonMusicTimerSuffix(keyword, argument)) continue;
             bestKeywordLen = kwLen;
             bestPriority = item.priority;
             bestMatch = {
               command: item.cmd,
               keyword,
-              argument: query.slice(idx + keyword.length).trim(),
+              argument,
             };
           }
         }
@@ -872,13 +877,15 @@ export class MusicCommandService {
           (kwLen === bestKeywordLen && m.inserted < bestInserted) ||
           (kwLen === bestKeywordLen && m.inserted === bestInserted && item.priority < bestPriority);
         if (better) {
+          const argument = qRunes.slice(m.lastIdx + 1).join('').trim();
+          if (item.cmd.type === 'sleep_timer' && hasNonMusicTimerSuffix(keyword, argument)) continue;
           bestKeywordLen = kwLen;
           bestInserted = m.inserted;
           bestPriority = item.priority;
           bestMatch = {
             command: item.cmd,
             keyword,
-            argument: qRunes.slice(m.lastIdx + 1).join('').trim(),
+            argument,
           };
         }
       }

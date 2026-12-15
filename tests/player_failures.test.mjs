@@ -92,6 +92,7 @@ const { MusicCommandService: VoiceEngine } = loadSource('../src/music/service.ts
   '../memory': {},
   '../sleep_timer': sleepTimer,
   '../voicecmd/defaults': defaults,
+  '../voicecmd/timer_intent': loadSource('../src/voicecmd/timer_intent.ts', {}),
 });
 
 function deferred() {

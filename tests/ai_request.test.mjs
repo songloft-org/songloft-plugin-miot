@@ -162,6 +162,7 @@ const aiUrl = loadSource('../src/utils/ai_url.ts');
 const aiThinking = loadSource('../src/utils/ai_thinking.ts', { './ai_url': aiUrl });
 const aiAnalyzer = loadSource('../src/voicecmd/ai_analyzer.ts', {
   '../utils/ai_url': aiUrl, '../utils/ai_request': aiRequest, '../utils/ai_thinking': aiThinking, '../utils/ai_headers': aiHeaders,
+  './timer_intent': loadSource('../src/voicecmd/timer_intent.ts'),
 });
 const { registerVoiceCommandHandlers } = loadSource('../src/handlers/voice_command.ts', {
   '@songloft/plugin-sdk': { jsonResponse: data => data },
@@ -178,6 +179,7 @@ function registerRoutes() {
     post: (path, handler) => routes.set(`POST ${path}`, handler),
   };
   registerVoiceCommandHandlers(router, {
+    getVoiceCommands: async () => [{ type: 'resume', enabled: true, keywords: ['继续'] }],
     getAIConfig: async () => ({
       enabled: false, api_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
       api_key: 'private-api-key', model: 'qwen3.7-flash-2026-07-15', timeout: 20,

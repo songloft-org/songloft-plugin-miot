@@ -3,27 +3,35 @@
 
 /// <reference types="@songloft/plugin-sdk" />
 
-import type { AIConfig, AIAnalysisResult } from '../types';
+import type { AIConfig, AIAnalysisResult, VoiceCommand } from '../types';
 import { aiChatCompletionsUrl } from '../utils/ai_url';
 import { requestAI } from '../utils/ai_request';
 import { aiRequestHeaders } from '../utils/ai_headers';
 import { canDisableDashScopeThinking } from '../utils/ai_thinking';
+import { hasSleepTimerIntent, hasTimerDelay, shouldIgnoreTimerRequest } from './timer_intent';
+
+const AI_ACTIONS = {
+  play_song: 'name(歌曲名), artist(歌手名)',
+  play_artist: 'artist(歌手名)',
+  play_playlist: 'playlist(歌单名)',
+  play_index: 'index(整数,从1起,跳到当前歌单的第N首)',
+  set_play_mode: 'mode=order|random|single|loop|singlePlay(播放模式，singlePlay 表示当前歌曲播完停止)',
+  favorite: 'action=add|remove(收藏/取消收藏当前歌曲)',
+  sleep_timer: 'duration(分钟数,整数)或songs_count(曲目数,整数)，两者只填一个。定时停止播放。',
+  cancel_sleep_timer: '取消定时停止播放',
+  query_sleep_timer: '查询定时停止播放的剩余时间',
+  resume: '继续/恢复播放',
+  next: '下一首',
+  previous: '上一首',
+  stop: '立即停止或暂停播放',
+};
 
 /** AI System Prompt */
 const AI_SYSTEM_PROMPT = `从指令中提取出操作和音乐信息，返回JSON：{"action":"...","params":{...},"confidence":"high|medium|low","rawText":"有效文本"}
 
 行为和参数（只允许使用以下参数，不要自定义新字段）：
-- play_song: name(歌曲名), artist(歌手名)
-- play_artist: artist(歌手名)
-- play_playlist: playlist(歌单名)
-- play_index: index(整数,从1起,跳到当前歌单的第N首)
-- set_play_mode: mode=order|random|single|loop|singlePlay(播放模式，singlePlay 表示当前歌曲播完停止)
-- favorite: action=add|remove(收藏/取消收藏当前歌曲)
-- sleep_timer: duration(分钟数,整数)或songs_count(曲目数,整数)，两者只填一个。定时停止播放。
-- cancel_sleep_timer: 取消定时停止
-- query_sleep_timer: 查询定时剩余时间
-- resume: 继续/恢复播放
-- next/previous/stop/unknown
+${Object.entries(AI_ACTIONS).map(([action, description]) => `- ${action}: ${description}`).join('\n')}
+- unknown: 非音乐口令或无法确定音乐意图，params={}
 
 规则：
 1. "XX的YY"中XX是歌手名则artist=XX,name=YY，否则整句为歌名（如"你的答案"→name）
@@ -33,6 +41,7 @@ const AI_SYSTEM_PROMPT = `从指令中提取出操作和音乐信息，返回JSO
 5. 明确high模糊low其余medium
 6. rawText去语气词、口癖词
 7. "播放XX的歌/歌曲/音乐"或"来几首XX"中，name为泛称（歌/歌曲/音乐/曲/曲子）或无name时→action=play_artist,artist=XX。name为具体歌名时仍为play_song
+8. 定时设置、取消和查询只针对停止播放。家居控制、闹钟、提醒与不明确的开关指令返回unknown。仅出现时长不足以判定为sleep_timer，延时请求也不能判为立即stop。
 
 示例：
 周杰伦的晴天→{"action":"play_song","params":{"name":"晴天","artist":"周杰伦"},"confidence":"high","rawText":"周杰伦 晴天"}
@@ -44,7 +53,9 @@ const AI_SYSTEM_PROMPT = `从指令中提取出操作和音乐信息，返回JSO
 收藏这首歌→{"action":"favorite","params":{"action":"add"},"confidence":"high","rawText":"收藏这首歌"}
 取消收藏→{"action":"favorite","params":{"action":"remove"},"confidence":"high","rawText":"取消收藏"}
 半小时后停止播放→{"action":"sleep_timer","params":{"duration":30},"confidence":"high","rawText":"半小时后停止播放"}
-30分钟后关闭→{"action":"sleep_timer","params":{"duration":30},"confidence":"high","rawText":"30分钟后关闭"}
+10分钟后关闭电视→{"action":"unknown","params":{},"confidence":"low","rawText":"10分钟后关闭电视"}
+10分钟后关灯→{"action":"unknown","params":{},"confidence":"low","rawText":"10分钟后关灯"}
+10分钟后叫我→{"action":"unknown","params":{},"confidence":"low","rawText":"10分钟后叫我"}
 一个半小时后停→{"action":"sleep_timer","params":{"duration":90},"confidence":"high","rawText":"一个半小时后停"}
 再听3首就停→{"action":"sleep_timer","params":{"songs_count":3},"confidence":"high","rawText":"再听3首就停"}
 5首歌后停止播放→{"action":"sleep_timer","params":{"songs_count":5},"confidence":"high","rawText":"5首歌后停止播放"}
@@ -60,7 +71,10 @@ const AI_SYSTEM_PROMPT = `从指令中提取出操作和音乐信息，返回JSO
  * 调用 LLM API 分析用户语音指令，提取操作类型和参数
  */
 export class AIAnalyzer {
-  constructor(private schedule?: (run: () => Promise<AIAnalysisResult>, current: () => boolean, scope: string) => Promise<AIAnalysisResult>) { }
+  constructor(
+    private getVoiceCommands: () => Promise<VoiceCommand[]>,
+    private schedule?: (run: () => Promise<AIAnalysisResult>, current: () => boolean, scope: string) => Promise<AIAnalysisResult>,
+  ) { }
   /**
    * 调用 AI 分析用户语音指令（静默模式，失败返回 null）
    * @param query 用户语音文本
@@ -73,7 +87,7 @@ export class AIAnalyzer {
     }
 
     try {
-      const run = () => this.callAI(query, config);
+      const run = () => this.analyzeCommand(query, config);
       return this.schedule ? await this.schedule(run, current, scope) : await run();
     } catch (e) {
       songloft.log.warn(`[AIAnalyzer] AI analysis failed: ${String(e)}`);
@@ -92,7 +106,26 @@ export class AIAnalyzer {
     if (!config.enabled || !config.api_url || !config.api_key) {
       return null;
     }
-    return await this.callAI(query, config);
+    return await this.analyzeCommand(query, config);
+  }
+
+  private async analyzeCommand(query: string, config: AIConfig): Promise<AIAnalysisResult> {
+    const unknown: AIAnalysisResult = { action: 'unknown', params: {}, confidence: 'low', rawText: query };
+    if (shouldIgnoreTimerRequest(query)) return unknown;
+
+    const result = await this.callAI(query, config);
+    if (typeof result.action !== 'string' || !Object.prototype.hasOwnProperty.call(AI_ACTIONS, result.action)) return unknown;
+    if (result.action === 'sleep_timer' && !hasSleepTimerIntent(query)) return unknown;
+    if (result.action === 'stop' && hasTimerDelay(query)) return unknown;
+
+    // 模型请求期间也可能保存口令表，收到结果后再检查当前开关。
+    const param = result.action === 'set_play_mode' ? result.params.mode
+      : result.action === 'favorite' ? (result.params.action || 'add')
+        : undefined;
+    const commands = await this.getVoiceCommands();
+    const enabled = commands.some(command =>
+      command.enabled && command.type === result.action && (command.param ?? '') === (param ?? ''));
+    return enabled ? result : unknown;
   }
 
   /**
