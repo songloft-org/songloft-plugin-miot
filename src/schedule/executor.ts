@@ -208,11 +208,8 @@ export class TaskExecutor {
     };
 
     try {
-      const config = await this.configManager.getConfig();
       const enable = task.action === 'enable_monitor';
-
-      config.conversation_monitor_enabled = enable;
-      await this.configManager.saveConfig(config);
+      await this.configManager.updateConfig({ conversation_monitor_enabled: enable });
 
       if (enable) {
         this.conversationMonitor.stop();

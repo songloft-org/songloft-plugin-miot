@@ -108,3 +108,30 @@ test('upgrade keeps an existing local song keyword in place', async () => {
   await config.migratePlayLocalSongKeyword();
   assert.deepEqual((await config.getVoiceCommands())[0], playSong);
 });
+
+test('concurrent settings updates preserve both the search priority and unrelated fields', async t => {
+  storage.clear();
+  const originalSet = songloft.storage.set;
+  t.after(() => { songloft.storage.set = originalSet; });
+  let releaseWrite;
+  const blocked = new Promise(resolve => { releaseWrite = resolve; });
+  let notifyWrite;
+  const writing = new Promise(resolve => { notifyWrite = resolve; });
+  songloft.storage.set = async (key, value) => {
+    if (JSON.parse(value).search_priority === 'external_first') {
+      notifyWrite();
+      await blocked;
+    }
+    await originalSet(key, value);
+  };
+
+  const config = new ConfigManager();
+  const voiceUpdate = config.updateConfig({ search_priority: 'external_first' });
+  await writing;
+  const webUpdate = config.updateConfig({ volume_normalize: true });
+  releaseWrite();
+  await Promise.all([voiceUpdate, webUpdate]);
+  const reloaded = await new ConfigManager().getConfig();
+  assert.equal(reloaded.search_priority, 'external_first');
+  assert.equal(reloaded.volume_normalize, true);
+});

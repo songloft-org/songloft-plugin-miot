@@ -3988,7 +3988,7 @@ function configRoutes() {
   const routes = new Map();
   let config = {};
   let cancellations = 0;
-  const manager = { getConfig: async () => ({ ...config }), getAIConfig: async () => ({}), saveConfig: async value => { config = value; } };
+  const manager = { getConfig: async () => ({ ...config }), getAIConfig: async () => ({}), updateConfig: async updates => { config = { ...config, ...updates }; return config; } };
   registerConfigHandlers({ get: (path, fn) => routes.set('GET ' + path, fn), post: (path, fn) => routes.set('POST ' + path, fn) },
     manager, {}, {}, { cancelHourlyResumes: () => cancellations++ }, {});
   return {

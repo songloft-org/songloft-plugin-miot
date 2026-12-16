@@ -25,6 +25,12 @@ Update the matching server and Lynx client together. Older GET/POST-only bridges
 
 This repository provides a smart-speaker integration example and host SDK scaffolding. It does not bundle third-party device protocols or account systems; users are responsible for compliant integration.
 
+## Choose song search sources by voice
+
+- Say “播放本地歌曲 X” to look for X only in the Songloft library for this request. The speaker tells you if it cannot find a playable match.
+- Enable the search strategy commands you want under Settings → Voice → Commands → Voice command configuration. All three are off by default. “只听本地的” selects local first, “切到线上找” selects external first, and “两边都搜” selects parallel search. The speaker confirms the change, and you can see the saved value under Voice → Search after refreshing the page.
+- Local first and external first use the existing search fallback rules. Ordinary requests can still match song memory before searching.
+
 ## Custom voice commands
 
 Settings → Voice → Commands → Custom commands maps one spoken phrase to an ordered action chain (for example, "bedtime story" = play playlist "Audiobooks" → set volume to 25 → stop after 30 minutes). Actions include playing a playlist, artist or song (optionally with an artist for `play_song`), jumping to an index, changing playback mode, setting volume, adding/removing the favorite mark, next/previous/stop/resume, and sleep timer set/cancel/query.

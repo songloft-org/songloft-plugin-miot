@@ -112,6 +112,7 @@ const pageState = {
       play_song: '播放歌曲',
       play_index: '播放指定序号',
       set_play_mode: '播放模式',
+      set_search_priority: '切换搜索策略',
       set_volume: '音量控制',
       favorite: '收藏歌曲',
       next: '下一首',
@@ -129,6 +130,7 @@ const pageState = {
       play_song: 'music_note',
       play_index: 'format_list_numbered',
       set_play_mode: 'repeat',
+      set_search_priority: 'search',
       set_volume: 'volume_up',
       favorite: 'favorite',
       next: 'skip_next',
@@ -151,6 +153,9 @@ const pageState = {
       down: '减小音量',
       add: '收藏',
       remove: '取消收藏',
+      local_first: '本地优先',
+      external_first: '外部源优先',
+      parallel: '并行搜索',
     };
     const searchPriorityOptions: SelectOption[] = [
       { value: 'parallel', label: '并行搜索（匹配度优先）' },
@@ -1542,9 +1547,11 @@ export default function VoiceSettings(props: any) {
                       <SlSwitch
                         modelValue={command.enabled !== false}
                         disabled={vm.commandSaving}
-                        ariaLabel={vm.isIntercomCommand(command)
+                        aria-label={vm.isIntercomCommand(command)
                           ? `启用${vm.commandLabels[command.type]}的自定义口令`
-                          : `启用${vm.commandLabels[command.type] || command.type}`}
+                          : command.type === 'set_search_priority'
+                            ? `启用切换搜索策略：${vm.parameterLabels[command.param || '']}`
+                            : `启用${vm.commandLabels[command.type] || command.type}`}
                         onUpdateModelValue={($event: any) => {
                           vm.setCommandEnabled(index, $event);
                         }}

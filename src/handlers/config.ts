@@ -12,7 +12,7 @@ import { normalizeMemoryMaxRecords } from '../memory';
 import type { MemoryService } from '../memory';
 import { setHostBaseUrl, callHostAPI, getHostAPIBaseUrl } from '../utils/http';
 import { setDebugLog } from '../utils/debug';
-import type { SearchPriority } from '../types';
+import type { PluginConfig, SearchPriority } from '../types';
 import { DEFAULT_MUSIC_API_MODELS } from '../mina/constants';
 import { validateAIHeaders } from '../utils/ai_headers';
 
@@ -180,7 +180,7 @@ export function registerConfigHandlers(
           400,
         );
       }
-      const config = await configManager.getConfig();
+      const updates: Partial<PluginConfig> = {};
       let memoryMaxChanged = false;
 
       // 更新 server_host
@@ -194,39 +194,39 @@ export function registerConfigHandlers(
         ) {
           serverHost = 'http://' + serverHost;
         }
-        config.server_host = serverHost;
+        updates.server_host = serverHost;
         setHostBaseUrl(serverHost);
       }
 
       // 更新 timezone
       if (body.timezone !== undefined) {
-        config.timezone = body.timezone;
+        updates.timezone = body.timezone;
       }
 
-      // 记录本次是否需要联动 Monitor 启停（在 saveConfig 之后再执行，
+      // 记录本次是否需要联动 Monitor 启停（在 updateConfig 之后再执行，
       // 保证「先保存配置、再启停监听器」，且 start() 会 await 到设备列表初始化完成）
       let monitorAction: 'start' | 'stop' | 'restart' | null = null;
 
       // 更新 conversation_monitor_enabled（联动 Monitor 启停）
       if (body.conversation_monitor_enabled !== undefined) {
         const enabled = !!body.conversation_monitor_enabled;
-        config.conversation_monitor_enabled = enabled;
+        updates.conversation_monitor_enabled = enabled;
         monitorAction = enabled ? 'start' : 'stop';
       }
 
       // 更新 voice_command_enabled
       if (body.voice_command_enabled !== undefined) {
         const enabled = !!body.voice_command_enabled;
-        config.voice_command_enabled = enabled;
+        updates.voice_command_enabled = enabled;
         voiceEngine.setEnabled(enabled);
       }
 
       if (body.voice_memory_enabled !== undefined) {
-        config.voice_memory_enabled = !!body.voice_memory_enabled;
+        updates.voice_memory_enabled = !!body.voice_memory_enabled;
       }
 
       if (body.voice_memory_max_records !== undefined) {
-        config.voice_memory_max_records = normalizeMemoryMaxRecords(
+        updates.voice_memory_max_records = normalizeMemoryMaxRecords(
           body.voice_memory_max_records,
         );
         memoryMaxChanged = true;
@@ -234,17 +234,17 @@ export function registerConfigHandlers(
 
       // 更新 force_mp3
       if (body.force_mp3 !== undefined) {
-        config.force_mp3 = !!body.force_mp3;
+        updates.force_mp3 = !!body.force_mp3;
       }
 
       // 更新 radio_force_mp3（电台转码）
       if (body.radio_force_mp3 !== undefined) {
-        config.radio_force_mp3 = !!body.radio_force_mp3;
+        updates.radio_force_mp3 = !!body.radio_force_mp3;
       }
 
       // 更新 volume_normalize（音量均衡）
       if (body.volume_normalize !== undefined) {
-        config.volume_normalize = !!body.volume_normalize;
+        updates.volume_normalize = !!body.volume_normalize;
       }
 
       // 更新 song_transition_offset（切歌偏移秒数，负数提前 / 正数推后）
@@ -252,7 +252,7 @@ export function registerConfigHandlers(
       if (body.song_transition_offset !== undefined) {
         const offset = Number(body.song_transition_offset);
         if (Number.isFinite(offset)) {
-          config.song_transition_offset = Math.max(
+          updates.song_transition_offset = Math.max(
             -30,
             Math.min(30, Math.round(offset)),
           );
@@ -261,7 +261,7 @@ export function registerConfigHandlers(
 
       // 更新 external_search_url
       if (body.external_search_url !== undefined) {
-        config.external_search_url =
+        updates.external_search_url =
           typeof body.external_search_url === 'string'
             ? body.external_search_url.trim()
             : '';
@@ -269,7 +269,7 @@ export function registerConfigHandlers(
 
       // 更新 external_search_token
       if (body.external_search_token !== undefined) {
-        config.external_search_token =
+        updates.external_search_token =
           typeof body.external_search_token === 'string'
             ? body.external_search_token.trim()
             : '';
@@ -277,7 +277,7 @@ export function registerConfigHandlers(
 
       // 更新 external_search_sources（源列表，数组顺序即优先级）
       if (body.external_search_sources !== undefined) {
-        config.external_search_sources = Array.isArray(
+        updates.external_search_sources = Array.isArray(
           body.external_search_sources,
         )
           ? body.external_search_sources
@@ -299,12 +299,12 @@ export function registerConfigHandlers(
 
       // 更新 external_search_enabled
       if (body.external_search_enabled !== undefined) {
-        config.external_search_enabled = !!body.external_search_enabled;
+        updates.external_search_enabled = !!body.external_search_enabled;
       }
 
       // 更新 external_search_playlist_id
       if (body.external_search_playlist_id !== undefined) {
-        config.external_search_playlist_id =
+        updates.external_search_playlist_id =
           typeof body.external_search_playlist_id === 'string'
             ? body.external_search_playlist_id.trim()
             : String(body.external_search_playlist_id);
@@ -312,7 +312,7 @@ export function registerConfigHandlers(
 
       // 更新 external_search_timeout
       if (body.external_search_timeout !== undefined) {
-        config.external_search_timeout = Math.max(
+        updates.external_search_timeout = Math.max(
           3,
           Math.min(60, Number(body.external_search_timeout) || 6),
         );
@@ -320,38 +320,38 @@ export function registerConfigHandlers(
 
       // 更新 external_search_no_import
       if (body.external_search_no_import !== undefined) {
-        config.external_search_no_import = !!body.external_search_no_import;
+        updates.external_search_no_import = !!body.external_search_no_import;
       }
 
       if (body.song_match_threshold !== undefined) {
-        config.song_match_threshold = normalizeSongMatchThreshold(
+        updates.song_match_threshold = normalizeSongMatchThreshold(
           body.song_match_threshold,
         );
       }
 
       // 更新 search_priority
       if (body.search_priority !== undefined) {
-        config.search_priority = normalizeSearchPriority(body.search_priority);
+        updates.search_priority = normalizeSearchPriority(body.search_priority);
       }
 
       // 更新 indicator_light_enabled
       if (body.indicator_light_enabled !== undefined) {
-        config.indicator_light_enabled = !!body.indicator_light_enabled;
+        updates.indicator_light_enabled = !!body.indicator_light_enabled;
       }
 
       // 更新 touchscreen_lyrics_enabled
       if (body.touchscreen_lyrics_enabled !== undefined) {
-        config.touchscreen_lyrics_enabled = !!body.touchscreen_lyrics_enabled;
+        updates.touchscreen_lyrics_enabled = !!body.touchscreen_lyrics_enabled;
       }
 
       if (Number.isFinite(body.lyric_font_size)) {
-        config.lyric_font_size = normalizeLyricDisplaySetting(
+        updates.lyric_font_size = normalizeLyricDisplaySetting(
           'lyric_font_size',
           body.lyric_font_size,
         );
       }
       if (Number.isFinite(body.lyric_line_spacing)) {
-        config.lyric_line_spacing = normalizeLyricDisplaySetting(
+        updates.lyric_line_spacing = normalizeLyricDisplaySetting(
           'lyric_line_spacing',
           body.lyric_line_spacing,
         );
@@ -359,17 +359,17 @@ export function registerConfigHandlers(
 
       // ▼ 新增这段保存逻辑：接收前端传来的值并存入 config ▼
       if (body.default_cover_id !== undefined) {
-        config.default_cover_id = String(body.default_cover_id).trim();
+        updates.default_cover_id = String(body.default_cover_id).trim();
       }
 
       // 更新 interrupt_tts_hint_enabled
       if (body.interrupt_tts_hint_enabled !== undefined) {
-        config.interrupt_tts_hint_enabled = !!body.interrupt_tts_hint_enabled;
+        updates.interrupt_tts_hint_enabled = !!body.interrupt_tts_hint_enabled;
       }
 
       // 更新 interrupt_tts_hint_text
       if (body.interrupt_tts_hint_text !== undefined) {
-        config.interrupt_tts_hint_text =
+        updates.interrupt_tts_hint_text =
           typeof body.interrupt_tts_hint_text === 'string'
             ? body.interrupt_tts_hint_text.trim()
             : '正在搜索，请稍候';
@@ -377,10 +377,10 @@ export function registerConfigHandlers(
 
       // 更新播放公告配置
       if (body.play_announcement_enabled !== undefined) {
-        config.play_announcement_enabled = !!body.play_announcement_enabled;
+        updates.play_announcement_enabled = !!body.play_announcement_enabled;
       }
       if (body.play_announcement_template !== undefined) {
-        config.play_announcement_template =
+        updates.play_announcement_template =
           typeof body.play_announcement_template === 'string'
             ? body.play_announcement_template.trim()
             : '即将播放{artist}的{song}';
@@ -388,11 +388,11 @@ export function registerConfigHandlers(
       if (body.play_announcement_wait_mode !== undefined) {
         const mode = String(body.play_announcement_wait_mode);
         if (mode === 'auto' || mode === 'fixed' || mode === 'poll') {
-          config.play_announcement_wait_mode = mode;
+          updates.play_announcement_wait_mode = mode;
         }
       }
       if (body.play_announcement_delay !== undefined) {
-        config.play_announcement_delay = Math.max(
+        updates.play_announcement_delay = Math.max(
           0,
           Math.min(10, Number(body.play_announcement_delay) || 3),
         );
@@ -400,7 +400,7 @@ export function registerConfigHandlers(
       if (body.play_announcement_scope !== undefined) {
         const scope = String(body.play_announcement_scope);
         if (scope === 'voice' || scope === 'all') {
-          config.play_announcement_scope = scope;
+          updates.play_announcement_scope = scope;
         }
       }
 
@@ -410,26 +410,22 @@ export function registerConfigHandlers(
         const val = Number.isFinite(requestedInterval)
           ? Math.max(1, Math.min(30, requestedInterval))
           : 2;
-        config.conversation_poll_interval = val;
-        // 仅在监听器本次未被显式关闭时才重启（避免与上面的 stop 冲突）
-        if (config.conversation_monitor_enabled && monitorAction !== 'stop') {
-          monitorAction = 'restart';
-        }
+        updates.conversation_poll_interval = val;
       }
 
       // 更新 debug_log_enabled（同步到 debug 模块的缓存，热路径靠它门控日志）
       if (body.debug_log_enabled !== undefined) {
-        config.debug_log_enabled = !!body.debug_log_enabled;
-        setDebugLog(config.debug_log_enabled);
+        updates.debug_log_enabled = !!body.debug_log_enabled;
+        setDebugLog(updates.debug_log_enabled);
       }
 
       if (body.hourly_chime_resume_enabled !== undefined) {
-        config.hourly_chime_resume_enabled = body.hourly_chime_resume_enabled;
+        updates.hourly_chime_resume_enabled = body.hourly_chime_resume_enabled;
       }
 
       // 更新 smart_resume_timeout
       if (body.smart_resume_timeout !== undefined) {
-        config.smart_resume_timeout = Math.max(
+        updates.smart_resume_timeout = Math.max(
           5,
           Math.min(120, Number(body.smart_resume_timeout) || 30),
         );
@@ -437,7 +433,7 @@ export function registerConfigHandlers(
 
       // 更新 max_song_index
       if (body.max_song_index !== undefined) {
-        config.max_song_index = Math.max(
+        updates.max_song_index = Math.max(
           1000,
           Math.min(100000, Number(body.max_song_index) || 10000),
         );
@@ -445,7 +441,7 @@ export function registerConfigHandlers(
 
       // 更新 music_api_model_disabled（显式禁用 Music API 的型号清单）
       if (body.music_api_model_disabled !== undefined) {
-        config.music_api_model_disabled = Array.isArray(
+        updates.music_api_model_disabled = Array.isArray(
           body.music_api_model_disabled,
         )
           ? body.music_api_model_disabled
@@ -482,7 +478,7 @@ export function registerConfigHandlers(
       // 更新 scheduled_tasks_enabled（联动 Scheduler 启停）
       if (body.scheduled_tasks_enabled !== undefined) {
         const enabled = !!body.scheduled_tasks_enabled;
-        config.scheduled_tasks_enabled = enabled;
+        updates.scheduled_tasks_enabled = enabled;
         if (enabled) {
           scheduler.start();
         } else {
@@ -490,7 +486,10 @@ export function registerConfigHandlers(
         }
       }
 
-      await configManager.saveConfig(config);
+      const config = await configManager.updateConfig(updates);
+      if (updates.conversation_poll_interval !== undefined && config.conversation_monitor_enabled) {
+        monitorAction = 'restart';
+      }
       if (body.hourly_chime_resume_enabled === false) {
         voiceEngine.cancelHourlyResumes();
       }

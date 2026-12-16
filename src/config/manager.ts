@@ -149,6 +149,7 @@ export class ConfigManager {
   //   getConfig 每次返回浅合并的新对象，不暴露缓存引用。
   private accountsCache: Promise<AccountConfig[]> | null = null;
   private configCache: Promise<Partial<PluginConfig>> | null = null;
+  private configWrite: Promise<unknown> = Promise.resolve();
   // 歌单进度表：每次切歌都要读改写，不缓存就是每首歌一次多余的 storage.get。
   // 与上面两个 key 同一套约定（缓存 in-flight Promise + 写穿透）。
   private playlistProgressCache: Promise<PlaylistProgressStore> | null = null;
@@ -201,46 +202,37 @@ export class ConfigManager {
   /** 获取插件全局配置（与默认值合并，确保新增字段有默认值） */
   async getConfig(): Promise<PluginConfig> {
     if (this.configCache === null) {
-      this.configCache = this.load<Partial<PluginConfig>>(STORAGE_KEY_CONFIG, {});
+      this.configCache = this.loadConfig().catch(error => {
+        this.configCache = null;
+        throw error;
+      });
     }
     const stored = await this.configCache;
-    // 旧字段 conversation_poll_debug 更名为 debug_log_enabled。只在新字段缺席时
-    // 迁移旧值，确保只走一次；随后清空旧字段并落盘，防止后续再看到残留触发迁移。
-    const legacyPollDebug = (stored as any).conversation_poll_debug;
-    let migratedDebugLog = false;
-    if (stored.debug_log_enabled === undefined && typeof legacyPollDebug === 'boolean') {
-      stored.debug_log_enabled = legacyPollDebug;
-      migratedDebugLog = true;
-    }
-    if ('conversation_poll_debug' in (stored as Record<string, unknown>)) {
-      delete (stored as Record<string, unknown>).conversation_poll_debug;
-      migratedDebugLog = true;
-    }
     const merged = { ...defaultPluginConfig(), ...stored };
     merged.song_match_threshold = normalizeSongMatchThreshold(stored.song_match_threshold);
     merged.voice_memory_enabled = stored.voice_memory_enabled !== false;
     merged.voice_memory_max_records = normalizeMemoryMaxRecords(stored.voice_memory_max_records);
-    if (migratedDebugLog) {
-      await this.save(STORAGE_KEY_CONFIG, stored);
-      this.configCache = Promise.resolve(stored);
-    }
-    // 旧单值外部搜索源迁移：sources 为空时合成为 legacy 源
     merged.external_search_sources = this.normalizeSearchSources(merged);
-    // 旧单值字段（external_search_url/token，已 @deprecated）一次性别名迁移落盘：
-    // 只要存储里还残留旧字段就清空并写回，否则配置页删除「已迁移的搜索源」后，
-    // 下一次 getConfig 又会从残留旧字段重新合成出该源——表现为删了还冒出来、
-    // 只剩一个源时「删不掉必须保留一个」。合成源写入数组后成为真实条目，可正常删除。
-    if ((merged.external_search_url || '').trim()) {
-      const next: Partial<PluginConfig> = {
-        ...stored,
-        external_search_url: '',
-        external_search_token: '',
-        external_search_sources: merged.external_search_sources,
-      };
-      await this.save(STORAGE_KEY_CONFIG, next);
-      this.configCache = Promise.resolve(next);
-    }
     return merged;
+  }
+
+  private async loadConfig(): Promise<Partial<PluginConfig>> {
+    const stored = await this.load<Partial<PluginConfig> & { conversation_poll_debug?: boolean }>(STORAGE_KEY_CONFIG, {});
+    // 并发读取共用一次迁移，避免迟到的旧配置写回覆盖新的设置。
+    const legacy = 'conversation_poll_debug' in stored || Boolean(stored.external_search_url?.trim());
+    if (!legacy) return stored;
+
+    if (stored.debug_log_enabled === undefined && typeof stored.conversation_poll_debug === 'boolean') {
+      stored.debug_log_enabled = stored.conversation_poll_debug;
+    }
+    delete stored.conversation_poll_debug;
+    if (stored.external_search_url?.trim()) {
+      stored.external_search_sources = this.normalizeSearchSources({ ...defaultPluginConfig(), ...stored });
+      stored.external_search_url = '';
+      stored.external_search_token = '';
+    }
+    await this.save(STORAGE_KEY_CONFIG, stored);
+    return stored;
   }
 
   /**
@@ -275,7 +267,20 @@ export class ConfigManager {
   /** 保存插件全局配置 */
   async saveConfig(config: PluginConfig): Promise<void> {
     await this.save(STORAGE_KEY_CONFIG, config);
-    this.configCache = Promise.resolve(config);
+    this.configCache = config.external_search_url?.trim() ? null : Promise.resolve(config);
+  }
+
+  /** 串行合并各入口提交的字段，避免并发更新覆盖其他设置。 */
+  updateConfig(updates: Partial<PluginConfig>, current?: () => boolean): Promise<PluginConfig> {
+    const pending = this.configWrite.catch(() => {}).then(async () => {
+      const config = await this.getConfig();
+      if (current?.() === false) return config;
+      const next = { ...config, ...updates };
+      await this.saveConfig(next);
+      return next;
+    });
+    this.configWrite = pending;
+    return pending;
   }
 
   // ===== 账号管理（存储层） =====

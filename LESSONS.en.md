@@ -10,6 +10,12 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Check voice memory when a request limits the search source
+
+- On plugin baseline `683fb0c` for [songloft-org/songloft-plugin-miot#168](https://github.com/songloft-org/songloft-plugin-miot/issues/168), “播放本地歌曲” was an ordinary song command and voice memory could answer it before search. With a matching memory record in the fixture, all three search strategies skipped the local-only flow. Route the matched command into the library lookup and verify that both hits and misses issue zero external requests. Check the command preview and execution together.
+- On the same baseline, a storage fixture read two settings snapshots and saved a search strategy change followed by a volume normalization change. The second write restored the old search strategy. Have voice commands, the web settings page and scheduled actions submit field updates, and merge each update into the latest configuration in a write queue. The regression overlaps two writes and reloads storage to verify both fields persist. Seen 1× (2026-12-16).
+- The same-day review reproduced a saved “改用曲库！” phrase that could not match. Normalize trailing punctuation in both configured keywords and recognized text for whole-phrase matches. Verify that the command works with omitted and different punctuation and that a question containing the phrase leaves the strategy alone.
+
 ### Confirm the full list was loaded before replacing it
 
 - While reviewing [songloft-org/songloft-plugin-miot#167](https://github.com/songloft-org/songloft-plugin-miot/pull/167), we injected a 503 on the first custom-command read in Chromium on `8dfca5c`. Settings displayed an empty list. Creating and saving a command erased the existing command on the server.

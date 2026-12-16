@@ -287,7 +287,7 @@ function executableEngine() {
   engine.executeSetVolume = async (accountId, deviceId, param, argument) => {
     calls.push(['sync_volume', param, argument]);
   };
-  engine.withSleepTimerResume = async (accountId, deviceId, fn) => {
+  engine.withVoiceFeedbackResume = async (accountId, deviceId, fn) => {
     calls.push(['with_sleep_timer']);
     await fn();
   };

@@ -320,3 +320,134 @@ for (const priority of ['local_first', 'external_first', 'parallel']) {
     assert.equal(f.events.filter(e => e === 'stop').length, 1);
   });
 }
+
+function voiceMessage(query) {
+  return {
+    account_id: 'account', device_id: 'speaker',
+    message: { response: { answer: [{ question: query }] } },
+  };
+}
+
+async function enableVoiceRules(f, config = {}) {
+  const values = new Map();
+  globalThis.songloft.storage = {
+    get: async key => values.get(key),
+    set: async (key, value) => { values.set(key, value); },
+  };
+  const { ConfigManager } = loader()('../src/config/manager.ts');
+  const manager = new ConfigManager();
+  await manager.saveConfig({ ...(await f.engine.configManager.getConfig()), ...config });
+  f.engine.configManager = manager;
+  f.engine.onlineSearcher = new OnlineSearcher(manager);
+  f.engine.enabled = true;
+  f.engine.playlistManagerMap.cancelHourlyResumes = () => {};
+  f.engine.memoryService = { setMaxRecords: async () => {} };
+  f.engine.tryHandleMemory = async () => assert.fail('voice search unexpectedly consulted memory');
+  f.engine.queueMemorySuccess = () => assert.fail('voice search unexpectedly wrote memory');
+  f.engine.aiAnalyzer = { analyze: async () => assert.fail('voice search unexpectedly consulted AI') };
+  return { manager, ConfigManager };
+}
+
+for (const priority of ['parallel', 'local_first', 'external_first']) {
+  test(`explicit local requests never call external search, including on a miss (${priority})`, async t => {
+    const f = fixture(t, { priority });
+    const { manager } = await enableVoiceRules(f, { voice_memory_enabled: true });
+    let memoryHits = 0;
+    f.engine.tryHandleMemory = async () => { memoryHits++; return true; };
+    await manager.saveAIConfig({ enabled: true });
+
+    assert.equal(await f.engine.handleMessage(voiceMessage('播放本地歌曲 忘情水')), true);
+    assert.deepEqual(f.requests, []);
+    assert.deepEqual(f.speech, ['本地没有找到可播放的歌曲：忘情水']);
+    assert.equal(memoryHits, 0);
+
+    const track = { ...song, id: 5, url: '/api/v1/songs/5/play' };
+    f.engine.indexingManager.findVoiceSong = async () => ({ source: 'remote_song', song: track });
+    const result = await f.engine.testCommand('播放本地歌曲 忘情水', 'speaker', 'account');
+    assert.equal(result.source, 'rule');
+    assert.equal(result.search.found, true);
+    assert.deepEqual(f.requests, []);
+    assert.deepEqual(f.queuePlays, [track]);
+    assert.equal((await manager.getConfig()).search_priority, priority);
+  });
+}
+
+test('search priority commands upgrade disabled, persist each mode, and affect ordinary song search', async t => {
+  const f = fixture(t);
+  const { manager, ConfigManager } = await enableVoiceRules(f, { voice_memory_enabled: false, force_mp3: true });
+  await manager.saveVoiceCommands([{ type: 'play_song', keywords: ['播放歌曲'], enabled: true }]);
+  const commands = await manager.getVoiceCommands();
+  const modeCommands = commands.filter(command => command.type === 'set_search_priority');
+  assert.deepEqual(modeCommands.map(command => [command.param, command.enabled]), [
+    ['local_first', false], ['external_first', false], ['parallel', false],
+  ]);
+  assert.equal(await f.engine.handleMessage(voiceMessage('切到线上找')), false);
+  assert.deepEqual(f.speech, []);
+  await manager.saveVoiceCommands(commands.map(command =>
+    command.type === 'set_search_priority' ? { ...command, enabled: true } : command));
+
+  const local = { ...song, id: 5, url: '/api/v1/songs/5/play' };
+  f.engine.indexingManager.findVoiceSong = async () => ({ source: 'remote_song', song: local, matchScore: 100 });
+  for (const [phrase, mode, label, trackId] of [
+    ['只听本地的', 'local_first', '本地优先', 5],
+    ['切到线上找。', 'external_first', '外部源优先', 42],
+  ]) {
+    assert.equal(await f.engine.handleMessage(voiceMessage(phrase)), true);
+    assert.equal(f.speech.at(-1), `好，搜索策略已切到${label}`);
+    const reloaded = await new ConfigManager().getConfig();
+    assert.equal(reloaded.search_priority, mode);
+    assert.equal(reloaded.force_mp3, true);
+    assert.equal(await f.engine.handleMessage(voiceMessage('播放歌曲 忘情水')), true);
+    assert.equal(f.queuePlays.at(-1).id, trackId);
+  }
+
+  await manager.saveAIConfig({ enabled: true });
+  const result = await f.engine.testCommand('两边都搜', 'speaker', 'account');
+  assert.equal(result.commandType, 'set_search_priority');
+  assert.equal((await new ConfigManager().getConfig()).search_priority, 'parallel');
+  assert.equal(f.speech.at(-1), '好，搜索策略已切到并行搜索');
+  for (const query of ['今天想切到线上找歌', '切到更好的线上', '播放歌曲 两边都搜']) {
+    assert.notEqual(await f.engine.fixedControlType(query), 'set_search_priority');
+  }
+});
+
+test('a customized search strategy phrase can end with punctuation', async t => {
+  const f = fixture(t);
+  const { manager } = await enableVoiceRules(f);
+  await manager.saveVoiceCommands([{
+    type: 'set_search_priority', keywords: ['改用曲库！'], enabled: true, param: 'local_first',
+  }]);
+
+  for (const phrase of ['改用曲库！', '改用曲库', '改用曲库。']) {
+    await manager.updateConfig({ search_priority: 'parallel' });
+    assert.equal(await f.engine.handleMessage(voiceMessage(phrase)), true);
+    assert.equal((await manager.getConfig()).search_priority, 'local_first');
+  }
+  assert.deepEqual(f.speech, Array(3).fill('好，搜索策略已切到本地优先'));
+  assert.equal(await f.engine.fixedControlType('请问如何改用曲库！'), undefined);
+});
+
+test('search priority confirmation protects active playback and reports a failed write', async t => {
+  const f = fixture(t);
+  const { manager } = await enableVoiceRules(f);
+  await manager.saveVoiceCommands([{
+    type: 'set_search_priority', keywords: ['切到线上找'], enabled: true, param: 'external_first',
+  }]);
+  const player = f.engine.playlistManagerMap.get();
+  player.isPlaying = () => true;
+  player.getPlaybackRevision = () => 1;
+  player.suspendForVoiceInteraction = () => f.events.push('suspend');
+  f.engine.scheduleSmartResume = () => f.events.push('resume');
+  f.engine.minaService.textToSpeech = async (_account, _device, speech) => f.events.push(speech);
+  const store = globalThis.songloft.storage.set;
+  globalThis.songloft.storage.set = async () => { throw new Error('fixture storage failed'); };
+
+  await assert.rejects(f.engine.handleMessage(voiceMessage('切到线上找')), /fixture storage failed/);
+  assert.equal((await manager.getConfig()).search_priority, 'parallel');
+  assert.deepEqual(f.events, ['cancel', 'suspend', '搜索策略保存失败，请稍后再试', 'resume']);
+
+  globalThis.songloft.storage.set = store;
+  assert.equal(await f.engine.handleMessage(voiceMessage('切到线上找')), true);
+  assert.equal((await manager.getConfig()).search_priority, 'external_first');
+  assert.deepEqual(f.events.slice(-4), ['cancel', 'suspend', '好，搜索策略已切到外部源优先', 'resume']);
+});
