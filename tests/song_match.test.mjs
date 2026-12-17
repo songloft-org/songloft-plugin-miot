@@ -78,6 +78,15 @@ function engine(t, threshold = 70) {
   return service;
 }
 
+function externalSong(song) {
+  song = { ...song, plugin_entry_path: 'fixture', source_data: { id: 'fixture' } };
+  return {
+    isExternalSearchConfigured: async () => true,
+    searchWithStatus: async (_keyword, _hint, accept) =>
+      await accept(song, false) ? { song, best: false } : 'unavailable',
+  };
+}
+
 test('a true local miss consults the live library without refreshing songs or playlists', async t => {
   const service = engine(t);
   const current = { id: 13, title: '青花瓷', artist: '周杰伦', url: '/songs/13' };
@@ -104,7 +113,7 @@ for (const priority of ['LocalFirst', 'ExternalFirst', 'Parallel']) {
   test(`${priority} rejects unrelated topone before importing or playing`, async t => {
     const service = engine(t);
     service.indexingManager = { waitForReady: async () => true, findVoiceSong: async () => null };
-    service.onlineSearcher = { isExternalSearchConfigured: async () => true, search: async () => ({ title: '记录', artist: '轻松频率' }) };
+    service.onlineSearcher = externalSong({ title: '记录', artist: '轻松频率' });
     service.playSongCandidate = () => assert.fail('rejected result must have no playback/import side effects');
     assert.equal(await service[`executePlaySong${priority}`]('cctv九记录', 'cctv九记录', { title: 'cctv九记录' }, {}, 'a', 'd'), null);
   });
@@ -166,7 +175,7 @@ for (const priority of ['LocalFirst', 'ExternalFirst', 'Parallel']) {
         return { source: 'local_index', loc: { songId: 1933, songTitle: 'CCTV九纪录', artist: '' } };
       },
     };
-    service.onlineSearcher = { isExternalSearchConfigured: async () => true, search: async () => ({ title: '记录', artist: '轻松频率' }) };
+    service.onlineSearcher = externalSong({ title: '记录', artist: '轻松频率' });
     service.isCandidateUrlHealthy = async () => true;
     service.playSongCandidate = async candidate => { played.push(candidate); return { songId: candidate.loc.songId }; };
     const result = await service[`executePlaySong${priority}`]('cctv9记录', 'cctv9记录', { title: 'cctv9记录' }, {}, 'a', 'd');
@@ -178,7 +187,7 @@ for (const priority of ['LocalFirst', 'ExternalFirst', 'Parallel']) {
 
 test('tightening external threshold prevents a formerly accepted homophone from playing', async t => {
   const service = engine(t, 100);
-  service.onlineSearcher = { isExternalSearchConfigured: async () => true, search: async () => ({ title: 'CCTV九纪录', artist: '' }) };
+  service.onlineSearcher = externalSong({ title: 'CCTV九纪录', artist: '' });
   assert.equal(await service.findExternalSongCandidate('cctv九记录', { title: 'cctv九记录' }), null);
   service.configManager.getConfig = async () => ({ song_match_threshold: 70 });
   assert.equal((await service.findExternalSongCandidate('cctv九记录', { title: 'cctv九记录' })).source, 'external_search');
@@ -188,6 +197,7 @@ test('command preview uses the same voice threshold as actual playback', async t
   const service = engine(t, 85);
   service.indexingManager = {
     waitForReady: async () => true,
+    findArtistSongIds: () => [],
     findSongByName: async (query, threshold) => {
       assert.equal(query, 'cctv九记录'); assert.equal(threshold, 85);
       return { songTitle: 'CCTV九纪录', playlistName: '电台' };
@@ -231,6 +241,7 @@ test('literal title with 的 is searched first and never rewritten on a hit', as
     queries = [];
   service.indexingManager = {
     waitForReady: async () => true,
+    findArtistSongIds: () => [],
     findVoiceSong: async (query) => {
       queries.push(query);
       return { source: 'local_index', loc: { songTitle: '我的歌声里', artist: '曲婉婷' } };
@@ -246,6 +257,7 @@ test('parallel ranking preserves the validated artist-title score', async (t) =>
   const exact = { songTitle: '菊花台', artist: '周杰伦' };
   service.indexingManager = {
     waitForReady: async () => true,
+    findArtistSongIds: () => [],
     findVoiceSong: async (query) => (query === '菊花台 周杰伦' ? { source: 'local_index', loc: exact } : null),
   };
   service.findExternalSongCandidate = async () => ({
@@ -273,6 +285,7 @@ test('a split query survives playback retry rather than reverting to the raw con
   const service = engine(t);
   service.indexingManager = {
     waitForReady: async () => true,
+    findArtistSongIds: () => [],
     findVoiceSong: async (query) =>
       query === '菊花台 周杰伦'
         ? { source: 'local_index', loc: { songTitle: '菊花台', artist: '周杰伦' } }

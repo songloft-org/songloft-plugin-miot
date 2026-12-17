@@ -122,6 +122,7 @@ async function onInit(): Promise<void> {
   // 初始化管理器
   configManager = new ConfigManager();
   await configManager.migratePlayLocalSongKeyword();
+  await configManager.migrateRandomPlaybackKeywords();
   accountManager = new AccountManager(configManager);
   await accountManager.init();
 

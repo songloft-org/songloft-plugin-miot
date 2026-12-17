@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loader } from './chat_loader.mjs';
+import { deferred, flush, loader } from './chat_loader.mjs';
 
 const load = loader({
   '../playback/voice_resume': {},
@@ -35,11 +35,11 @@ function fixture(t, options = {}) {
   const config = {
     search_priority: options.priority || 'parallel',
     external_search_enabled: options.enabled ?? true,
-    external_search_sources: [
+    external_search_sources: options.sources ?? [
       { name: 'topone', enabled: true, url: 'https://topone/search', token: 'fixture-token' },
       { name: 'backup', enabled: true, url: 'https://backup/search', token: 'fixture-token' },
     ],
-    external_search_timeout: 0.01,
+    external_search_timeout: 1,
     external_search_no_import: options.noImport || false,
     external_search_playlist_id: options.append || '',
     interrupt_tts_hint_enabled: false,
@@ -50,9 +50,14 @@ function fixture(t, options = {}) {
     playlists: { getSongs: async () => options.localSongs || [] },
   };
   globalThis.fetch = async (url, init) => {
+    if (init.method === 'GET') {
+      if (options.probe) return options.probe(url, init);
+      return { status: 206 };
+    }
     const body = JSON.parse(init.body);
     requests.push({ url, body });
-    if (url.endsWith('/search')) {
+    if (url.endsWith('/search') || url.includes('/api/search/')) {
+      if (options.searchResponse) return options.searchResponse(url, body);
       if (options.searchError) throw new Error('source unavailable');
       if (options.whitespaceMiss && /\s/.test(body.keyword)) return { status: 200, text: async () => JSON.stringify({ code: 404, data: null }) };
       return { status: 200, text: async () => JSON.stringify({ code: 0, data: options.miss || (options.firstMiss && url.includes('topone')) ? null : (options.searchSong || song) }) };
@@ -71,6 +76,7 @@ function fixture(t, options = {}) {
     next: async () => { localPlays.push('next'); return true; },
     prepareForNewPlayback: () => events.push('prepare'),
     setAnnounceOnSongChange() { },
+    setPlayMode: async mode => { events.push(['mode', mode]); },
     getPrimary: () => ({ account_id: 'account', device_id: 'speaker' }),
     play: async (...args) => { localPlays.push(args); return true; },
     playPlaylistFromSong: async (...args) => { localPlays.push(args); return true; },
@@ -83,7 +89,7 @@ function fixture(t, options = {}) {
   };
   const engine = Object.create(MusicCommandService.prototype);
   engine.cancelPendingResume = () => events.push('cancel');
-  engine.configManager = { getConfig: async () => config, getDevices: async () => [] };
+  engine.configManager = { getConfig: async () => config, getDevices: async () => [], getAIConfig: async () => ({ enabled: false }) };
   engine.playlistManagerMap = { get: () => pm, getOrCreate: async () => pm };
   engine.minaService = {
     stopPlay: async () => { events.push('stop'); return true; },
@@ -106,7 +112,7 @@ function fixture(t, options = {}) {
     addImportedSong: (...args) => events.push(['index', ...args]),
   };
   engine.onlineSearcher = new OnlineSearcher(engine.configManager);
-  return { engine, requests, pushes, speech, localPlays, queuePlays, events };
+  return { engine, requests, pushes, speech, localPlays, queuePlays, events, pm };
 }
 
 async function execute(engine, action, name, entry = 'ai') {
@@ -172,11 +178,14 @@ for (const [action, name] of [['play_artist', '刘德华'], ['play_playlist', '�
   });
 }
 
-test('artist suffix is removed before external search', async t => {
-  const f = fixture(t);
-  await execute(f.engine, 'play_artist', '刘德华的歌曲');
-  assert.equal(f.requests[0].body.keyword, '刘德华');
-});
+for (const [phrase, artist] of [['刘德华的歌曲', '刘德华'], ['刘德华歌曲', '刘德华'], ['胡歌', '胡歌']]) {
+  test(`artist search keeps the name in "${phrase}"`, async t => {
+    const f = fixture(t, { searchSong: { ...song, artist } });
+    await execute(f.engine, 'play_artist', phrase);
+    assert.equal(f.requests[0].body.keyword, artist);
+    assert.equal(f.queuePlays.length, 1);
+  });
+}
 
 test('artist cache hit with no loadable songs falls back externally', async t => {
   const f = fixture(t, { artistIds: [9] });
@@ -346,6 +355,356 @@ async function enableVoiceRules(f, config = {}) {
   f.engine.queueMemorySuccess = () => assert.fail('voice search unexpectedly wrote memory');
   f.engine.aiAnalyzer = { analyze: async () => assert.fail('voice search unexpectedly consulted AI') };
   return { manager, ConfigManager };
+}
+
+test('artist collections bypass song memory, while an explicit artist/title ignores an unrelated saved song', async t => {
+  const tracks = [
+    { id: 1, title: '十年', artist: '陈奕迅' },
+    { id: 2, title: '圣诞结', artist: '陈奕迅' },
+    { id: 3, title: '合唱', artist: '陈奕迅、合唱者' },
+    { id: 4, title: '为你唱陈奕迅的歌', artist: '陈奕迅模仿者' },
+    { id: 5, title: '我的歌', artist: '其他歌手' },
+  ].map(track => ({ ...track, type: 'local', url: `/api/v1/songs/${track.id}/play` }));
+  const f = fixture(t, { priority: 'local_first', localSongs: tracks });
+  await enableVoiceRules(f, { voice_memory_enabled: true });
+  globalThis.songloft.songs = { list: async () => tracks, getById: async id => tracks.find(track => track.id === id) };
+  globalThis.songloft.playlists.list = async () => [];
+  const { IndexingManager } = load('../src/indexing/manager.ts');
+  f.engine.indexingManager = new IndexingManager();
+  await f.engine.indexingManager.refresh();
+  const lookups = [], writes = [];
+  delete f.engine.tryHandleMemory;
+  delete f.engine.queueMemorySuccess;
+  f.engine.memoryService = {
+    isInitialized: () => true,
+    setMaxRecords: async () => {},
+    findByQuery: query => {
+      lookups.push(query);
+      return query.endsWith('我的歌') ? null : { id: 'old', type: 'play_song', songId: 2, songName: '圣诞结', artist: '陈奕迅' };
+    },
+    resolveEntity: () => ({ status: 'miss' }),
+    recordSuccess: async entry => { writes.push(entry); return true; },
+  };
+  for (const query of ['我想听陈奕迅', '我想听陈奕迅的歌']) {
+    await f.engine.handleMessage(voiceMessage(query));
+  }
+  assert.deepEqual(f.localPlays.map(([songs, , mode]) => [songs.map(song => song.id), mode]), [
+    [[1, 2, 3], 'random'],
+    [[1, 2, 3], 'random'],
+  ]);
+  assert.deepEqual(lookups, ['我想听陈奕迅', '我想听陈奕迅的歌']);
+  assert.deepEqual(writes, []);
+
+  await f.engine.handleMessage(voiceMessage('我想听陈奕迅的十年'));
+  await f.engine.handleMessage(voiceMessage('我想听我的歌'));
+  assert.deepEqual(f.queuePlays.map(song => song.id), [1, 5]);
+  assert.deepEqual(writes.map(entry => entry.songId), [1, 5]);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.speech, []);
+});
+
+test('saved default random keywords migrate once and switch playback mode', async t => {
+  const f = fixture(t, { active: true });
+  const { manager } = await enableVoiceRules(f);
+  await manager.saveVoiceCommands([{ type: 'set_play_mode', param: 'random', enabled: true, keywords: ['随机播放', '随机模式'] }]);
+  await manager.migrateRandomPlaybackKeywords?.();
+  for (const phrase of ['随机播放歌曲', '随机播放音乐']) {
+    await f.engine.handleMessage(voiceMessage(phrase));
+  }
+  assert.deepEqual(f.events.filter(event => Array.isArray(event)), [['mode', 'random'], ['mode', 'random']]);
+  assert.deepEqual(f.localPlays, []);
+  assert.deepEqual(f.requests, []);
+  await manager.saveVoiceCommands([{ type: 'set_play_mode', param: 'random', enabled: true, keywords: ['随机播放', '随机模式'] }]);
+  await manager.migrateRandomPlaybackKeywords();
+  assert.deepEqual((await manager.getVoiceCommands())[0].keywords, ['随机播放', '随机模式']);
+});
+
+const lxbridgeURL = 'https://provider.test/api/v1/jsplugin/neo-lxbridge/api/search/topone?profile=fixture';
+const lxbridge = { name: 'search fixture', url: lxbridgeURL, enabled: true, token: 'fixture' };
+const originalSoundtrack = { ...song, title: 'Remember Me (Dúo)', artist: '原声演唱者' };
+const providerResult = (track, status = 200) => ({
+  status, text: async () => JSON.stringify({ code: status === 200 ? 0 : status, data: track }),
+});
+
+test('the ranked soundtrack is accepted only from best and the link is checked before import', async t => {
+  const f = fixture(t, {
+    priority: 'local_first', sources: [lxbridge], searchResponse: () => providerResult(originalSoundtrack),
+  });
+  const probes = [];
+  songloft.net = {
+    httpStream(url, init) {
+      probes.push({ url, init });
+      return { response: Promise.resolve({ status: 206 }), cancel: async () => { f.events.push('probe closed'); } };
+    },
+  };
+  await enableVoiceRules(f);
+  await f.engine.handleMessage(voiceMessage('我想听寻梦环游记主题曲'));
+  assert.equal(f.requests[0].url, lxbridgeURL.replace('/topone', '/best'));
+  assert.equal(f.requests.filter(request => request.url.includes('/api/search/')).length, 1);
+  assert.deepEqual(probes, [{ url: originalSoundtrack.url, init: { method: 'GET', headers: { Range: 'bytes=0-0' }, timeoutMs: 4000 } }]);
+  assert.ok(f.events.indexOf('probe closed') < f.events.indexOf('import'));
+  assert.equal(f.queuePlays[0].title, originalSoundtrack.title);
+});
+
+for (const response of [providerResult(null, 404), providerResult(null), { status: 200, text: async () => 'invalid' }]) {
+  test('unsupported, empty, or malformed best falls back to topone with normal scoring', async t => {
+    const f = fixture(t, {
+      priority: 'local_first', sources: [lxbridge], searchResponse: url =>
+        url.includes('/best') ? response : providerResult(originalSoundtrack),
+    });
+    await enableVoiceRules(f);
+    await f.engine.handleMessage(voiceMessage('我想听寻梦环游记主题曲'));
+    assert.deepEqual(f.requests.map(request => request.url), [lxbridgeURL.replace('/topone', '/best'), lxbridgeURL]);
+    assert.equal(f.queuePlays.length, 0);
+    assert.equal(f.speech.length, 1);
+  });
+}
+
+for (const priority of ['local_first', 'external_first', 'parallel']) {
+  test(`${priority} rejects a 403 external link before import or playback`, async t => {
+    const f = fixture(t, { priority, probe: () => ({ status: 403 }) });
+    await enableVoiceRules(f);
+    await f.engine.handleMessage(voiceMessage('我想听忘情水'));
+    assert.equal(f.events.includes('import'), false);
+    assert.deepEqual(f.queuePlays, []);
+    assert.deepEqual(f.speech, ['未找到歌曲：忘情水']);
+  });
+}
+
+test('a dead preferred link falls through to the next source and preserves no-import playback', async t => {
+  const good = { ...song, url: 'https://backup.test/play.mp3' };
+  const f = fixture(t, {
+    priority: 'local_first', noImport: true, probe: url => ({ status: url === song.url ? 403 : 200 }),
+    searchResponse: url => providerResult(url.includes('backup') ? good : song),
+  });
+  await enableVoiceRules(f);
+  await f.engine.handleMessage(voiceMessage('我想听忘情水'));
+  assert.equal(f.events.includes('import'), false);
+  assert.deepEqual(f.queuePlays.map(track => track.url), [good.url]);
+});
+
+test('explicit artist requests reject another artist even if the song name contains the requested name', async t => {
+  const f = fixture(t, { searchSong: { ...song, title: '为你唱陈奕迅的歌', artist: '其他歌手' } });
+  await enableVoiceRules(f);
+  await f.engine.handleMessage(voiceMessage('我想听陈奕迅的歌'));
+  assert.equal(f.events.includes('import'), false);
+  assert.deepEqual(f.queuePlays, []);
+});
+
+test('a rejected best candidate falls back to a playable topone from the same provider', async t => {
+  const good = { ...song, url: 'https://provider.test/good.mp3' };
+  const f = fixture(t, {
+    priority: 'local_first', sources: [lxbridge],
+    probe: url => ({ status: url === good.url ? 206 : 403 }),
+    searchResponse: url => providerResult(url.includes('/best') ? song : good),
+  });
+  await enableVoiceRules(f);
+  await f.engine.handleMessage(voiceMessage('我想听忘情水'));
+  assert.deepEqual(f.requests.filter(request => request.url.includes('/api/search/')).map(request => request.url),
+    [lxbridgeURL.replace('/topone', '/best'), lxbridgeURL]);
+  assert.equal(f.queuePlays.length, 1);
+  assert.equal(f.requests.find(request => request.url.endsWith('/songs/remote')).body[0].url, good.url);
+});
+
+for (const noImport of [false, true]) {
+  test(`a provider resolver remains usable when its optional URL returns 403 (no-import=${noImport})`, async t => {
+    const track = { ...song, plugin_entry_path: 'fixture', source_data: { trackId: 'fixture' } };
+    const probes = [];
+    const f = fixture(t, {
+      priority: 'local_first', searchSong: track, noImport,
+      probe: url => { probes.push(url); return { status: 403 }; },
+    });
+    await enableVoiceRules(f);
+    await f.engine.handleMessage(voiceMessage('我想听忘情水'));
+    assert.equal(f.events.includes('import'), !noImport);
+    assert.equal(f.queuePlays.length, noImport ? 0 : 1);
+    assert.equal(probes.length > 0, noImport);
+    if (!noImport) {
+      const imported = f.requests.find(request => request.url.endsWith('/songs/remote')).body[0];
+      assert.equal(imported.plugin_entry_path, 'fixture');
+      assert.equal(imported.source_data, '{"trackId":"fixture"}');
+    }
+  });
+}
+
+test('named collaborators can be returned in either order and each credit must be present', async t => {
+  const track = { ...song, artist: '金莎 / 林俊杰', title: '被风吹过的夏天' };
+  const f = fixture(t, {
+    priority: 'local_first',
+    searchResponse: url => providerResult(url.includes('backup') ? track : { ...track, artist: '林俊杰' }),
+  });
+  const result = await f.engine.executePlaySong(track.title, 'account', 'speaker', '林俊杰,金莎');
+  assert.equal(result?.artist, track.artist);
+  assert.equal(f.queuePlays.length, 1);
+});
+
+test('successful priority search leaves lower-ranked results unprobed', async t => {
+  const late = deferred();
+  const urls = [];
+  const f = fixture(t, {
+    priority: 'local_first',
+    searchResponse: url => url.includes('backup')
+      ? late.promise
+      : providerResult(song),
+    probe: url => { urls.push(url); return { status: 206 }; },
+  });
+  await enableVoiceRules(f);
+  await f.engine.handleMessage(voiceMessage('我想听忘情水'));
+  late.resolve(providerResult({ ...song, url: 'https://backup.test/song.mp3' }));
+  await flush();
+  assert.deepEqual(urls, [song.url]);
+  assert.equal(f.queuePlays.length, 1);
+});
+
+test('multiple stalled links share a bounded probe window', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const sources = ['first', 'second', 'third'].map(name => ({
+    name, url: `https://${name}.test/search`, enabled: true, token: 'fixture',
+  }));
+  const f = fixture(t, { priority: 'local_first', sources });
+  await enableVoiceRules(f);
+  const timeouts = [];
+  songloft.net = {
+    httpStream(_url, { timeoutMs }) {
+      timeouts.push(timeoutMs);
+      return { response: new Promise(() => {}), cancel: async () => {} };
+    },
+  };
+  const pending = f.engine.handleMessage(voiceMessage('我想听忘情水'));
+  await flush();
+  assert.deepEqual(timeouts, [4000]);
+  t.mock.timers.tick(4000);
+  await flush();
+  assert.deepEqual(timeouts, [4000, 1000]);
+  t.mock.timers.tick(1000);
+  await pending;
+  assert.deepEqual(timeouts, [4000, 1000]);
+  assert.deepEqual(f.speech, ['未找到歌曲：忘情水']);
+});
+
+for (const priority of ['external_first', 'parallel']) {
+  test(`${priority} uses a local song without delaying playback for model rewrite`, async t => {
+    const f = fixture(t, { priority, miss: true });
+    const { manager } = await enableVoiceRules(f);
+    await manager.saveAIConfig({ enabled: true });
+    let calls = 0;
+    f.engine.aiAnalyzer.rewriteSongSearch = async () => { calls++; return null; };
+    f.engine.indexingManager.findVoiceSong = async () => ({
+      source: 'remote_song', song: { ...song, id: 5, url: '/api/v1/songs/5/play' },
+    });
+    await f.engine.handleMessage(voiceMessage('我想听忘情水'));
+    assert.equal(f.queuePlays[0]?.id, 5);
+    assert.equal(calls, 0);
+  });
+
+  test(`${priority} still rewrites when neither normal search finds the song`, async t => {
+    const f = fixture(t, { priority, searchResponse: (_url, body) => providerResult(body.keyword === '忘情水' ? song : null) });
+    const { manager } = await enableVoiceRules(f);
+    await manager.saveAIConfig({ enabled: true });
+    let calls = 0;
+    f.engine.aiAnalyzer.rewriteSongSearch = async () => { calls++; return { keyword: '忘情水', title: '忘情水', artist: '刘德华' }; };
+    await f.engine.handleMessage(voiceMessage('我想听未知曲名'));
+    assert.equal(f.queuePlays.length, 1);
+    assert.equal(calls, 1);
+  });
+}
+
+test('an explicit artist query waits for an unready library only once', async t => {
+  const f = fixture(t, { ready: false });
+  await enableVoiceRules(f, { voice_memory_enabled: false });
+  let waits = 0;
+  f.engine.indexingManager.waitForReady = async () => { waits++; return false; };
+  await f.engine.handleMessage(voiceMessage('我想听刘德华的歌'));
+  assert.equal(waits, 1);
+  assert.equal(f.queuePlays.length, 1);
+});
+
+test('a literal online song title ending in 的歌 remains playable', async t => {
+  const f = fixture(t, {
+    searchResponse: (_url, body) => providerResult(body.keyword === '夜晚的歌' ? { ...song, title: '夜晚的歌' } : null),
+  });
+  await enableVoiceRules(f);
+  await f.engine.handleMessage(voiceMessage('我想听夜晚的歌'));
+  assert.equal(f.queuePlays[0]?.title, '夜晚的歌');
+});
+
+test('an exact manual alias still works for a name that also identifies an artist', async t => {
+  const track = { ...song, id: 51, url: '/api/v1/songs/51/play' };
+  const f = fixture(t, { artistIds: [42], localSongs: [{ id: 42, title: '另一首', artist: '刘德华' }] });
+  await enableVoiceRules(f, { voice_memory_enabled: true });
+  delete f.engine.tryHandleMemory;
+  delete f.engine.queueMemorySuccess;
+  f.engine.memoryService = {
+    isInitialized: () => true,
+    setMaxRecords: async () => {},
+    findByQuery: () => ({
+      id: 'manual', type: 'play_song', songId: track.id, songName: track.title, artist: track.artist,
+      manualAlias: true, recordVersion: 2, canonicalKey: 'song:id:51',
+    }),
+    queueHit: () => {},
+  };
+  songloft.songs = { getById: async () => track };
+  await f.engine.handleMessage(voiceMessage('我想听刘德华'));
+  assert.deepEqual(f.queuePlays.map(entry => entry.id), [51]);
+  assert.deepEqual(f.localPlays, []);
+});
+
+test('cancellation while preparing an external import prevents a late library write', async t => {
+  const f = fixture(t, { priority: 'local_first' });
+  const { manager } = await enableVoiceRules(f);
+  f.engine.getVoiceResume = () => {};
+  f.engine.getSleepTimers = () => {};
+  let current = true;
+  const credentialsRequested = deferred(), credentials = deferred();
+  songloft.plugin.getToken = () => { credentialsRequested.resolve(); return credentials.promise; };
+  const pending = f.engine.handleMessage(voiceMessage('我想听忘情水'), { current: () => current });
+  await credentialsRequested.promise;
+  current = false;
+  credentials.resolve('fixture');
+  await pending.catch(error => {
+    if (error.message !== '语音任务已取消') throw error;
+  });
+  assert.equal(f.events.includes('import'), false);
+  assert.deepEqual(f.queuePlays, []);
+});
+
+for (const outcome of ['rewrite', 'unchanged', 'weak', 'wrong artist', 'unavailable', 'missing route', 'unrelated']) {
+  test(`model rewrite after a confirmed miss: ${outcome}`, async t => {
+    const keyword = '未知拼音';
+    const f = fixture(t, {
+      priority: 'local_first',
+      searchResponse: (_url, body) => {
+        if (body.keyword === keyword) {
+          if (outcome === 'unavailable') return providerResult(null, 503);
+          if (outcome === 'missing route') return { status: 404, text: async () => 'Not Found' };
+          if (outcome === 'weak') return providerResult({ ...song, title: '毫不相关' });
+          return providerResult(null, 404);
+        }
+        if (outcome === 'wrong artist') return providerResult({ ...song, artist: '其他歌手' });
+        if (outcome === 'unrelated') return providerResult({ ...song, title: '其他歌曲' });
+        return providerResult(song);
+      },
+    });
+    const { manager } = await enableVoiceRules(f);
+    const { AIAnalyzer } = loader()('../src/voicecmd/ai_analyzer.ts');
+    f.engine.aiAnalyzer = new AIAnalyzer(() => manager.getVoiceCommands());
+    await manager.saveAIConfig({ enabled: true, api_url: 'https://model.test/v1', api_key: 'fixture', model: 'fixture', timeout: 1 });
+    const fetch = globalThis.fetch;
+    const prompts = [];
+    globalThis.fetch = async (url, init) => {
+      if (url !== 'https://model.test/v1/chat/completions') return fetch(url, init);
+      prompts.push(JSON.parse(init.body).messages[1].content);
+      const rewrite = { keyword: outcome === 'unchanged' ? keyword : '忘情水', title: '忘情水', artist: '刘德华' };
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(rewrite) } }] }) };
+    };
+    await f.engine.handleMessage(voiceMessage('我想听' + keyword));
+    assert.deepEqual(prompts, ['weak', 'unavailable', 'missing route'].includes(outcome) ? [] : ['用户指令：我想听' + keyword]);
+    const searched = f.requests.filter(request => request.url.endsWith('/search')).map(request => request.body.keyword);
+    assert.deepEqual(searched, ['rewrite', 'wrong artist', 'unrelated'].includes(outcome)
+      ? [keyword, keyword, '忘情水', '忘情水'] : [keyword, keyword]);
+    assert.equal(f.queuePlays.length, outcome === 'rewrite' ? 1 : 0);
+    assert.equal(f.speech.length, outcome === 'rewrite' ? 0 : 1);
+  });
 }
 
 for (const priority of ['parallel', 'local_first', 'external_first']) {

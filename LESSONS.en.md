@@ -10,6 +10,12 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Distinguish search misses from rejected results
+
+- On plugin baseline `fc64a0e` for [songloft-org/songloft#641](https://github.com/songloft-org/songloft/issues/641), the voice handler accepted stale single-song memory before playback and could import a direct link that returned HTTP 403. Use the real index to check artist and artist-plus-title requests. Assert shuffle queue membership, the played song ID, and writes to voice memory.
+- Rewrite a search query only after every external source explicitly reports a miss. Exercise low scores, wrong artists, dead links, and provider errors with the same search fixture. Probe direct links with a Range request before import and cancel the stream after reading the headers. On Linux, a QuickJS bytecode package installed on a temporary Songloft backend skipped a candidate whose link returned HTTP 403 and imported the soundtrack candidate from `/api/search/best` whose link returned HTTP 206. Seen 1× (2026-12-17).
+- In the same-day review, the first patch reproduced a dead `best` result blocking the same provider's `topone`, a local hit waiting for a rewrite, an import after cancellation, and an HTTP 403 on a preview URL rejecting a result the host could resolve. Choose probes according to the actual playback path, bound the total time spent probing, and check that the request is current before sending an import. Regressions preserve manual aliases, reordered collaboration credits, and literal titles ending in “的歌”. The Seen count stays the same.
+
 ### Check voice memory when a request limits the search source
 
 - On plugin baseline `683fb0c` for [songloft-org/songloft-plugin-miot#168](https://github.com/songloft-org/songloft-plugin-miot/issues/168), “播放本地歌曲” was an ordinary song command and voice memory could answer it before search. With a matching memory record in the fixture, all three search strategies skipped the local-only flow. Route the matched command into the library lookup and verify that both hits and misses issue zero external requests. Check the command preview and execution together.

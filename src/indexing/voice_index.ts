@@ -1,4 +1,4 @@
-import { prepareVoiceField, type VoiceField } from './song_match';
+import { artistCreditKeys, prepareVoiceField, type VoiceField } from './song_match';
 
 export interface VoiceTrack {
   id: number;
@@ -21,11 +21,14 @@ function trackKey(track: VoiceTrack): string {
   return track.titleLower.length + ':' + track.titleLower + track.artistLower;
 }
 
-function exactKeys({ title, artist }: VoiceIndexEntry): Set<string> {
+function exactKeys({ title, artist, track }: VoiceIndexEntry): Set<string> {
   const keys = new Set([title.text]);
   if (artist.text) {
     keys.add(title.text + artist.text);
     keys.add(artist.text + title.text);
+  }
+  for (const credit of artistCreditKeys(track.artist)) {
+    keys.add('artist:' + credit);
   }
   return keys;
 }
@@ -94,5 +97,10 @@ export class VoiceSongIndex {
     for (const key of keys) {
       yield* this.byExactKey.get(key) ?? [];
     }
+  }
+
+  findExactArtist(artist: string): Iterable<VoiceIndexEntry> {
+    const [credit] = artistCreditKeys(artist);
+    return credit ? this.byExactKey.get('artist:' + credit) ?? [] : [];
   }
 }

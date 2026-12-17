@@ -21,6 +21,24 @@ function normalize(text: string): string {
     .replace(/[\s\p{P}\p{S}]/gu, '');
 }
 
+export function sameSongTitle(left: string, right: string): boolean {
+  const key = normalize(left);
+  return !!key && key === normalize(right);
+}
+
+export function artistCreditKeys(artist: string): string[] {
+  const keys = new Set([normalize(artist)]);
+  for (const credit of (artist || '').split(/[/,，、;；&＆]/u)) keys.add(normalize(credit));
+  keys.delete('');
+  return [...keys];
+}
+
+export function matchesArtistCredit(name: string, artist: string): boolean {
+  const [full, ...credits] = artistCreditKeys(name);
+  const actual = artistCreditKeys(artist);
+  return !!full && (actual.includes(full) || (credits.length > 1 && credits.every(credit => actual.includes(credit))));
+}
+
 function similarity(a: string[], b: string[]): number {
   if (!a.length || !b.length) return 0;
   let row = Array.from({ length: b.length + 1 }, (_, i) => i);

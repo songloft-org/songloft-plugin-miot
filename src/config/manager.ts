@@ -36,6 +36,7 @@ const STORAGE_KEY_VOICE_COMMANDS = 'voice_commands';
 // 自定义口令独立存储：Web/App 保存内置口令时不会覆盖自定义动作链。
 const STORAGE_KEY_CUSTOM_VOICE_COMMANDS = 'custom_voice_commands';
 const STORAGE_KEY_PLAY_LOCAL_SONG_MIGRATED = 'voice_commands:play_local_song_migrated';
+const STORAGE_KEY_RANDOM_PLAYBACK_MIGRATED = 'voice_commands:random_playback_migrated';
 const STORAGE_KEY_SCHEDULED_TASKS = 'scheduled_tasks';
 const STORAGE_KEY_SCHEDULE_LOGS = 'schedule_logs';
 const STORAGE_KEY_AI_CONFIG = 'ai_config';
@@ -718,6 +719,18 @@ export class ConfigManager {
     const seen = new Set(commands.map(c => `${c.type}::${c.param ?? ''}`));
     const missing = defaults.filter(d => !seen.has(`${d.type}::${d.param ?? ''}`));
     return missing.length > 0 ? [...commands, ...missing] : commands;
+  }
+
+  async migrateRandomPlaybackKeywords(): Promise<void> {
+    if (await this.load(STORAGE_KEY_RANDOM_PLAYBACK_MIGRATED, false)) return;
+    const commands = await this.load<VoiceCommand[]>(STORAGE_KEY_VOICE_COMMANDS, []);
+    const random = commands.find(command => command.type === 'set_play_mode' && command.param === 'random');
+    if (Array.isArray(random?.keywords) && random.keywords.length === 2 &&
+        random.keywords.includes('随机播放') && random.keywords.includes('随机模式')) {
+      random.keywords.push('随机播放歌曲', '随机播放音乐');
+      await this.saveVoiceCommands(commands);
+    }
+    await this.save(STORAGE_KEY_RANDOM_PLAYBACK_MIGRATED, true);
   }
 
   /** 保存语音口令配置 */

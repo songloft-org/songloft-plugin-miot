@@ -3,7 +3,7 @@
 
 /// <reference types="@songloft/plugin-sdk" />
 
-import { prepareSongMatch, prepareVoiceField, prepareVoiceQuery, VOICE_SEARCH_BUDGET_MS } from './song_match';
+import { matchesArtistCredit, prepareSongMatch, prepareVoiceField, prepareVoiceQuery, VOICE_SEARCH_BUDGET_MS } from './song_match';
 import { VoiceSongIndex, type VoiceIndexEntry, type VoiceTrack } from './voice_index';
 import { segmentQuery, toPinyin } from './segmenter';
 import { traditionalToSimplifiedMap } from '../data/traditional-to-simplified-map';
@@ -1435,24 +1435,27 @@ export class IndexingManager {
     return bestDirectLoc;
   }
 
-  findArtistSongIds(artistName: string): number[] {
+  findArtistSongIds(artistName: string, exact = false): number[] {
     const query = normalizeForMatch(artistName);
     if (!query) return [];
 
     // The old score >= 50 rule was equivalent to a non-empty substring match.
     const ids = new Set<number>();
     for (const index of [this.voiceLibrary, this.voicePlaylists]) {
-      for (const { track } of index.entries) {
-        if (track.artistLower.includes(query)) ids.add(track.id);
+      const entries = exact ? index.findExactArtist(artistName) : index.entries;
+      for (const { track } of entries) {
+        if (exact || track.artistLower.includes(query)) ids.add(track.id);
       }
     }
     return [...ids];
   }
 
-  async loadSongsByArtist(artistName: string, isCurrent: () => boolean = () => true): Promise<LibrarySong[]> {
+  async loadSongsByArtist(artistName: string, isCurrent: () => boolean = () => true, exact = false): Promise<LibrarySong[]> {
     const query = normalizeForMatch(artistName);
     return this.loadSongDetails(
-      this.findArtistSongIds(artistName), song => normalizeForMatch(song.artist).includes(query), isCurrent,
+      this.findArtistSongIds(artistName, exact),
+      song => exact ? matchesArtistCredit(artistName, song.artist) : normalizeForMatch(song.artist).includes(query),
+      isCurrent,
     );
   }
 

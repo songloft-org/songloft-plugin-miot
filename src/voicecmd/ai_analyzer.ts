@@ -66,6 +66,14 @@ ${Object.entries(AI_ACTIONS).map(([action, description]) => `- ${action}: ${desc
 播放第300首→{"action":"play_index","params":{"index":300},"confidence":"high","rawText":"播放第300首"}
 跳到第五十首→{"action":"play_index","params":{"index":50},"confidence":"high","rawText":"跳到第50首"}`;
 
+const SONG_REWRITE_PROMPT = '将点歌原话改写为一条音乐搜索词。可纠正语音识别错误，或把影视主题曲转换为对应正式原声的曲名和演唱者。返回 JSON 对象 {"keyword":"搜索词","title":"曲名","artist":"演唱者"}。keyword 和 title 必须明确且最多 60 字，artist 不确定时留空。无法确定具体歌曲时返回空对象，不猜测。';
+
+interface SongSearchRewrite {
+  keyword: string;
+  title: string;
+  artist?: string;
+}
+
 /**
  * AI 口令分析器
  * 调用 LLM API 分析用户语音指令，提取操作类型和参数
@@ -73,7 +81,7 @@ ${Object.entries(AI_ACTIONS).map(([action, description]) => `- ${action}: ${desc
 export class AIAnalyzer {
   constructor(
     private getVoiceCommands: () => Promise<VoiceCommand[]>,
-    private schedule?: (run: () => Promise<AIAnalysisResult>, current: () => boolean, scope: string) => Promise<AIAnalysisResult>,
+    private schedule?: <T>(run: () => Promise<T>, current: () => boolean, scope: string) => Promise<T>,
   ) { }
   /**
    * 调用 AI 分析用户语音指令（静默模式，失败返回 null）
@@ -109,6 +117,27 @@ export class AIAnalyzer {
     return await this.analyzeCommand(query, config);
   }
 
+  async rewriteSongSearch(
+    query: string, config: AIConfig, current = () => true, scope = '',
+  ): Promise<SongSearchRewrite | null> {
+    if (!config.enabled || !config.api_url || !config.api_key || !current()) return null;
+    try {
+      const run = () => this.requestJSON(query, config, SONG_REWRITE_PROMPT, content => {
+        const value = JSON.parse(content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+        const keyword = typeof value?.keyword === 'string' ? value.keyword.trim().replace(/\s+/g, ' ') : '';
+        const title = typeof value?.title === 'string' ? value.title.trim() : '';
+        const artist = typeof value?.artist === 'string' ? value.artist.trim() : '';
+        if (!keyword || keyword.length > 60 || !title || title.length > 60 || artist.length > 60) return null;
+        return { keyword, title, artist: artist || undefined };
+      });
+      const rewrite = this.schedule ? await this.schedule(run, current, scope) : await run();
+      return current() ? rewrite : null;
+    } catch {
+      songloft.log.warn('[AIAnalyzer] Song search rewrite unavailable');
+      return null;
+    }
+  }
+
   private async analyzeCommand(query: string, config: AIConfig): Promise<AIAnalysisResult> {
     const unknown: AIAnalysisResult = { action: 'unknown', params: {}, confidence: 'low', rawText: query };
     if (shouldIgnoreTimerRequest(query)) return unknown;
@@ -132,11 +161,17 @@ export class AIAnalyzer {
    * 调用 LLM API
    */
   private async callAI(query: string, config: AIConfig): Promise<AIAnalysisResult> {
+    return this.requestJSON(query, config, AI_SYSTEM_PROMPT, content => this.parseResponse(content));
+  }
+
+  private async requestJSON<T>(
+    query: string, config: AIConfig, systemPrompt: string, parse: (content: string) => T,
+  ): Promise<T> {
     // 与模型列表端点共用同一套 /v1 归一化规则，避免两处对 api_url 的假设不一致
     const endpoint = aiChatCompletionsUrl(config.api_url);
 
     const messages = [
-      { role: 'system', content: AI_SYSTEM_PROMPT },
+      { role: 'system', content: systemPrompt },
       { role: 'user', content: `用户指令：${query}` },
     ];
 
@@ -180,9 +215,7 @@ export class AIAnalyzer {
         songloft.log.warn(`[AIAnalyzer] id=${requestId} content may be truncated`);
       }
 
-      const result = this.parseResponse(content);
-      songloft.log.info(`[AIAnalyzer] id=${requestId} parsed=true confidence=${result.confidence}`);
-      return result;
+      return parse(content);
     });
   }
 

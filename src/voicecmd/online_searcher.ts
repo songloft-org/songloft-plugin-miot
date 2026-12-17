@@ -19,6 +19,8 @@ interface SearchOneRequest {
   quality?: string;
 }
 
+export type SearchHint = NonNullable<SearchOneRequest['hint']> & { title: string };
+
 // 外部搜索 API 成功响应 data（provider 中立，不解读内部字段）
 export interface OnlineSearchResult {
   title: string;
@@ -40,6 +42,8 @@ interface SearchOneResponse {
   msg: string;
   data: OnlineSearchResult | null;
 }
+
+type SearchOutcome = { song: OnlineSearchResult; best: boolean; fallback?: () => Promise<SearchOutcome> } | 'miss' | 'unavailable';
 
 // songloft /api/v1/songs/remote 请求体（provider 中立）
 interface RemoteSongItem {
@@ -76,8 +80,7 @@ interface RemoteSongsResponse {
 
 /**
  * 在线歌曲搜索器
- * 封装对用户配置的外部搜索 API（topone）的调用。
- * MIoT 作为中立消费方，不解读 source_data 内部结构，不写死任何插件名。
+ * 调用用户配置的外部搜索 API，原样传递提供方的 source_data。
  */
 export class OnlineSearcher {
   private configManager: ConfigManager;
@@ -190,38 +193,56 @@ export class OnlineSearcher {
    */
   async search(
     keyword: string,
-    hint: { title: string; artist?: string; duration?: number } | null,
+    hint: SearchHint | null,
   ): Promise<OnlineSearchResult | null> {
+    const result = await this.searchWithStatus(keyword, hint);
+    return typeof result === 'string' ? null : result.song;
+  }
+
+  async searchWithStatus(
+    keyword: string,
+    hint: SearchHint | null,
+    accept?: (song: OnlineSearchResult, best: boolean) => Promise<boolean>,
+    current = () => true,
+  ): Promise<SearchOutcome> {
     // 保留正常词间空格；去空白变体仅在源明确未命中后尝试。
     const normalize = (value: string): string => value.replace(/\s+/g, ' ').trim();
     keyword = normalize(keyword);
-    if (!keyword) return null;
+    if (!keyword) return 'unavailable';
     hint = hint ? { ...hint, title: normalize(hint.title), ...(hint.artist !== undefined ? { artist: normalize(hint.artist) } : {}) } : null;
     const sources = await this.getEnabledSources();
-    if (sources.length === 0) return null;
+    if (sources.length === 0) return 'unavailable';
 
     const config = await this.configManager.getConfig();
     const timeoutSec = config.external_search_timeout > 0 ? config.external_search_timeout : 6;
     const timeoutMs = timeoutSec * 1000;
 
-    // 立即并发派发所有源；searchOne 内部 catch，绝不 reject
-    const tasks = sources.map((s) => this.searchOne(s, keyword, hint, timeoutMs, config.external_search_no_import));
+    if (!current()) return 'unavailable';
+    // 搜索并发发出，只为实际考察的候选占用宿主的 HTTP 流。
+    const tasks = sources.map(source => this.searchOne(source, keyword, hint, timeoutMs, config.external_search_no_import, current));
 
-    // 按优先级顺序消费：命中即返回（只等到该源），未命中再看下一个
+    // 按优先级顺序消费。候选被拒和请求失败不能作为搜索词需要改写的证据。
+    let missed = true;
     for (let i = 0; i < tasks.length; i++) {
-      const r = await tasks[i];
-      if (r) {
-        songloft.log.info(`[OnlineSearcher] Hit from source[${i}] "${sources[i].name || sources[i].url}" for keyword: ${keyword}`);
-        return r;
+      let result = await tasks[i];
+      if (!current()) return 'unavailable';
+      if (result === 'miss') continue;
+      missed = false;
+      while (typeof result !== 'string' && current()) {
+        if (!accept || await accept(result.song, result.best).catch(() => false)) {
+          if (!current()) return 'unavailable';
+          songloft.log.info(`[OnlineSearcher] Hit from source[${i}] "${sources[i].name || sources[i].url}" for keyword: ${keyword}`);
+          return result;
+        }
+        result = result.fallback && current() ? await result.fallback() : 'unavailable';
       }
     }
     songloft.log.warn('[OnlineSearcher] No source matched for keyword: ' + keyword);
-    return null;
+    return missed ? 'miss' : 'unavailable';
   }
 
   /**
-   * 向单个源搜索，明确未命中时最多重试一次去空白变体。
-   * 内部处理超时/网络错/解析失败，全部返回 null，绝不 reject。
+   * 向单个源搜索，所有查询共用最初的期限。
    */
   private async searchOne(
     source: ExternalSearchSource,
@@ -229,7 +250,8 @@ export class OnlineSearcher {
     hint: { title: string; artist?: string; duration?: number } | null,
     timeoutMs: number,
     noImport: boolean,
-  ): Promise<OnlineSearchResult | null> {
+    current: () => boolean,
+  ): Promise<SearchOutcome> {
     const reqBody: SearchOneRequest = {
       keyword,
       hint: hint || undefined,
@@ -246,63 +268,88 @@ export class OnlineSearcher {
       } : undefined,
     };
     const hasVariant = JSON.stringify(compactBody) !== JSON.stringify(reqBody);
-    let finished = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    // 两次尝试共用一个期限，包含地址解析、认证、fetch 和响应体读取。
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { finished = true; reject(new Error('AbortError')); }, timeoutMs);
-    });
-    try {
-      const request = (async (): Promise<OnlineSearchResult | null> => {
-        const baseUrl = await this.resolveSourceUrl(source);
-        if (!baseUrl || finished) return null;
-        const authToken = await this.resolveSourceToken(source);
-        const attempts = hasVariant ? [reqBody, compactBody] : [reqBody];
-        for (let i = 0; i < attempts.length; i++) {
-          if (finished) return null;
-          const body = attempts[i];
-          if (i > 0) songloft.log.info('[OnlineSearcher] Retrying whitespace-free keyword: ' + body.keyword);
-          songloft.log.info('[OnlineSearcher] [Diag] Request POST ' + baseUrl + ' body=' + JSON.stringify(body));
-          const fetchResp = await fetch(baseUrl, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: authToken,
-              ...(!noImport && { 'X-Songloft-Resolve-Url': 'false' }),
-            },
-            body: JSON.stringify(body),
-          });
-          if (finished) return null;
-          const text = await fetchResp.text();
-          if (finished) return null;
-          songloft.log.info('[OnlineSearcher] [Diag] Response status=' + fetchResp.status + ' body=' + text);
-          let resp: SearchOneResponse | null;
-          try {
-            resp = JSON.parse(text) as SearchOneResponse;
-          } catch {
-            songloft.log.warn('[OnlineSearcher] Failed to parse search/topone response: ' + text);
-            return null;
-          }
-          if (resp?.code === 0 && resp.data) return resp.data;
-          songloft.log.warn('[OnlineSearcher] Search/topone returned code=' + (resp?.code ?? 'null') + ' for keyword: ' + body.keyword);
-          // 仅业务未命中重试；认证、服务端错误和网络失败不加倍请求。
-          if (fetchResp.status < 200 || fetchResp.status >= 300 || !(resp?.code === 404 || resp?.code === 0 && !resp.data)) return null;
-        }
-        return null;
-      })();
-      return await Promise.race([request, timeoutPromise]);
-    } catch (e: any) {
-      if (e.message === 'AbortError') {
-        songloft.log.warn(`[OnlineSearcher] Search/topone timeout (>${timeoutMs / 1000}s) for source "${source.name || source.url}" keyword: ` + keyword);
-      } else {
-        songloft.log.warn('[OnlineSearcher] Search/topone fetch error: ' + String(e));
+    const deadline = Date.now() + timeoutMs;
+    const withinDeadline = async (request: (active: () => boolean) => Promise<SearchOutcome>): Promise<SearchOutcome> => {
+      const remainingMs = deadline - Date.now();
+      if (!current() || remainingMs <= 0) return 'unavailable';
+      let finished = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<SearchOutcome>(resolve => {
+        timer = setTimeout(() => {
+          finished = true;
+          songloft.log.warn(`[OnlineSearcher] Search timeout (>${timeoutMs / 1000}s) keyword: ` + keyword);
+          resolve('unavailable');
+        }, remainingMs);
+      });
+      try {
+        return await Promise.race([request(() => !finished && current()), timeout]);
+      } catch {
+        songloft.log.warn('[OnlineSearcher] Search request failed for keyword: ' + keyword);
+        return 'unavailable';
+      } finally {
+        finished = true;
+        if (timer !== undefined) clearTimeout(timer);
       }
-      return null;
-    } finally {
-      finished = true;
-      if (timer !== undefined) clearTimeout(timer);
-    }
+    };
+
+    return withinDeadline(async active => {
+      const baseUrl = await this.resolveSourceUrl(source);
+      if (!baseUrl || !active()) return 'unavailable';
+      const authToken = await this.resolveSourceToken(source);
+      const lxbridgeTopone = /^(https?:\/\/[^?#]+\/neo-lxbridge\/api\/search\/)topone(?=[?#]|$)/;
+      const bestPath = /^(https?:\/\/[^?#]+\/api\/search\/)best(?=[?#]|$)/;
+      const useBest = lxbridgeTopone.test(baseUrl) || bestPath.test(baseUrl);
+      const toponeUrl = baseUrl.replace(bestPath, '$1topone');
+      const bestUrl = baseUrl.replace(lxbridgeTopone, '$1best');
+
+      const fetchCandidate = async (url: string, body: SearchOneRequest, best: boolean, canRequest: () => boolean): Promise<SearchOutcome> => {
+        const remainingMs = deadline - Date.now();
+        if (!canRequest() || remainingMs <= 0) return 'unavailable';
+        const fetchResp = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: authToken,
+            'X-Fetch-Timeout-Ms': String(remainingMs),
+            ...(!noImport && { 'X-Songloft-Resolve-Url': 'false' }),
+          },
+          body: JSON.stringify(body),
+        });
+        if (!canRequest()) return 'unavailable';
+        const notFound = fetchResp.status === 404;
+        if (notFound && best) return 'miss';
+        if (!notFound && (fetchResp.status < 200 || fetchResp.status >= 300)) return 'unavailable';
+        let resp: SearchOneResponse | null;
+        try {
+          resp = JSON.parse(await fetchResp.text());
+        } catch {
+          songloft.log.warn('[OnlineSearcher] Invalid search response JSON');
+          return 'unavailable';
+        }
+        if (!canRequest()) return 'unavailable';
+        if (resp?.code === 404) return 'miss';
+        if (notFound) return 'unavailable';
+        if (resp?.code === 0 && resp.data == null) return 'miss';
+        if (resp?.code === 0 && typeof resp.data?.title === 'string' && resp.data.title.trim() &&
+            (resp.data.artist == null || typeof resp.data.artist === 'string')) {
+          return { song: resp.data, best };
+        }
+        return 'unavailable';
+      };
+
+      const searchTopone = async (canRequest: () => boolean): Promise<SearchOutcome> => {
+        const result = await fetchCandidate(toponeUrl, reqBody, false, canRequest);
+        if (result !== 'miss' || !hasVariant) return result;
+        songloft.log.info('[OnlineSearcher] Retrying whitespace-free keyword: ' + compactBody.keyword);
+        return fetchCandidate(toponeUrl, compactBody, false, canRequest);
+      };
+
+      if (useBest) {
+        const result = await fetchCandidate(bestUrl, reqBody, true, active).catch(() => 'unavailable' as const);
+        if (typeof result !== 'string') return { ...result, fallback: () => withinDeadline(searchTopone) };
+      }
+      return searchTopone(active);
+    });
   }
 
   /**
@@ -315,8 +362,10 @@ export class OnlineSearcher {
     minaService: MinaService,
     indexingManager?: IndexingManager,
     pm?: PlaylistManager,
+    current = () => true,
   ): Promise<boolean> {
     const config = await this.configManager.getConfig();
+    if (!current()) return false;
 
     // 不入库直接播放：仅对「直链型」结果生效（song.url 是 http(s) 直链）。
     // 临时链接（签名 CDN 直链）入库后很快失效、堆成死条目，此模式趁链接新鲜时把原始 URL
@@ -328,6 +377,7 @@ export class OnlineSearcher {
       if (isDirectLink) {
         // 音箱只可靠播放 mp3；webm/opus 等不可解码格式走 songloft 转码代理（songloft-org/songloft#394）
         const pushUrl = await this.resolveDirectPushUrl(directUrl, song.duration);
+        if (!current()) return false;
         const transcoded = pushUrl !== directUrl;
         const songName = song.artist ? `${song.title}-${song.artist}` : song.title;
         songloft.log.info('[OnlineSearcher] [Diag] No-import direct push: songName="' + songName + '" url="' + pushUrl + '"' + (transcoded ? ' (transcoded)' : ''));
@@ -350,7 +400,8 @@ export class OnlineSearcher {
     }
 
     // 同步导入到 songloft 数据库，直接拿到 songloft 分配的 id 和 url
-    const imported = await this.importSong(song);
+    const imported = await this.importSong(song, current);
+    if (!current()) return false;
     if (!imported) {
       songloft.log.error('[OnlineSearcher] Failed to import song, cannot play: ' + song.title);
       return false;
@@ -363,6 +414,7 @@ export class OnlineSearcher {
       try {
         const plToken = await songloft.plugin.getToken();
         const apiBase = await getHostAPIBaseUrl();
+        if (!current()) return false;
         await fetch(`${apiBase}/api/v1/playlists/${pid}/songs`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${plToken}` },
@@ -372,12 +424,14 @@ export class OnlineSearcher {
         if (!Number.isNaN(pidNum)) appendedPlaylistId = pidNum;
       } catch (e) { songloft.log.warn(`[OnlineSearcher] 追加歌单失败: ${String(e)}`); }
     }
+    if (!current()) return false;
 
     // 已追加到目标歌单且提供了播放管理器：接管为完整歌单播放，从这首新歌
     // 开始，播完后由 PlaylistManager 的切歌定时器自动续播歌单其余歌曲。
     // （直接 playURL 单曲推送不会注册切歌定时器，播完即停，见 issue #53）
     if (pm && appendedPlaylistId !== undefined) {
       const ok = await pm.playPlaylistFromSong(appendedPlaylistId, imported.id);
+      if (!current()) return false;
       if (ok) {
         // 增量把这首独立远程歌曲加入内存索引，避免为一首歌重建全部歌单缓存。
         if (indexingManager) {
@@ -401,13 +455,14 @@ export class OnlineSearcher {
       } catch (e) {
         songloft.log.warn('[OnlineSearcher] Failed to read imported song detail: ' + String(e));
       }
-      return pm.playStandaloneSong(fullSong, indexingManager);
+      return current() && await pm.playStandaloneSong(fullSong, indexingManager);
     }
 
     // 用返回的 url 构造完整播放 URL（相对路径，URLBuilder 会拼接 server_host 和 token）。
     // 必须带上 force_mp3 / volume_normalize：直推路径漏了这些选项时，音箱会拿到不能解码的
     // 源格式流而亮灯不出声（songloft-org/songloft-plugin-miot#62）。
     const playUrl = await URLBuilder.buildSongURL({ id: imported.id, url: imported.url }, playbackOptionsOf(config));
+    if (!current()) return false;
     if (!playUrl) {
       songloft.log.error('[OnlineSearcher] Failed to build URL for song id=' + imported.id);
       return false;
@@ -465,7 +520,7 @@ export class OnlineSearcher {
    * 导入歌曲到 songloft 数据库
    * @returns 导入成功后包含歌曲 id 和 url 的对象，失败返回 null
    */
-  private async importSong(song: OnlineSearchResult): Promise<{ id: number; url: string } | null> {
+  private async importSong(song: OnlineSearchResult, current: () => boolean): Promise<{ id: number; url: string } | null> {
     // provider 字段原样映射，不解读、不补插件名
     const remoteItem: RemoteSongItem = {
       title: song.title,
@@ -486,12 +541,14 @@ export class OnlineSearcher {
     try {
       const pluginToken = await songloft.plugin.getToken();
       const serverHost = await getHostAPIBaseUrl();
+      if (!current()) return null;
       const fetchResp = await fetch(serverHost + '/api/v1/songs/remote', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pluginToken}` },
         body: JSON.stringify([remoteItem]),
       });
       const text = await fetchResp.text();
+      if (!current()) return null;
       let result: RemoteSongsResponse;
       try {
         result = JSON.parse(text) as RemoteSongsResponse;

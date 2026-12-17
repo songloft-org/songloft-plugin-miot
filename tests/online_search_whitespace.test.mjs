@@ -21,7 +21,9 @@ function fixture(t, respond, sources = ['primary'], noImport = false) {
   const searcher = new OnlineSearcher({
     getConfig: async () => ({
       external_search_enabled: true, external_search_timeout: 1, external_search_no_import: noImport,
-      external_search_sources: sources.map(name => ({ name, enabled: true, url: `https://${name}.test/search`, token: 'fixture' })),
+      external_search_sources: sources.map(name => ({
+        name, enabled: true, url: name === 'ranked' ? 'https://ranked.test/api/search/best' : `https://${name}.test/search`, token: 'fixture',
+      })),
     })
   });
   return { searcher, requests };
@@ -139,4 +141,21 @@ test('late miss after timeout cannot launch a retry', async t => {
   first.resolve(response(404, null));
   await flush();
   assert.equal(f.requests.length, 1);
+});
+
+test('topone after a rejected best candidate shares the original source deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const probe = deferred();
+  const f = fixture(t, () => response(), ['ranked']);
+  let probing = false;
+  const pending = f.searcher.searchWithStatus('单车', null, async (_song, best) => {
+    probing = best;
+    return probe.promise;
+  });
+  await flush();
+  assert.equal(probing, true);
+  t.mock.timers.tick(1000);
+  probe.resolve(false);
+  assert.equal(await pending, 'unavailable');
+  assert.deepEqual(f.requests.map(request => request.url), ['https://ranked.test/api/search/best']);
 });

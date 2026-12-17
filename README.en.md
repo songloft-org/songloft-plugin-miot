@@ -29,7 +29,10 @@ This repository provides a smart-speaker integration example and host SDK scaffo
 
 - Say “播放本地歌曲 X” to look for X only in the Songloft library for this request. The speaker tells you if it cannot find a playable match.
 - Enable the search strategy commands you want under Settings → Voice → Commands → Voice command configuration. All three are off by default. “只听本地的” selects local first, “切到线上找” selects external first, and “两边都搜” selects parallel search. The speaker confirms the change, and you can see the saved value under Voice → Search after refreshing the page.
-- Local first and external first use the existing search fallback rules. Ordinary requests can still match song memory before searching.
+- Select Local first under Voice → Search to check the Songloft library before calling enabled external sources. For a slower aggregator, you can set the external search timeout to 15 seconds.
+- “我想听 X 的歌” or “我想听 X” can shuffle songs by artist X in the library. Artist queues bypass automatically learned song memory. Manual aliases can still play a specific song. “随机播放歌曲” and “随机播放音乐” set the current playback mode to shuffle.
+- A provider's `/api/search/best` can prioritize official soundtracks for movie and TV queries. Rejected candidates, empty results and incompatible responses fall back to `/api/search/topone` within the remaining time for that source. The plugin probes direct links used for playback.
+- When AI command analysis is enabled, the plugin can rewrite a song query and search once more after the library lookup misses and every external source explicitly reports a miss.
 
 ## Custom voice commands
 
@@ -66,7 +69,7 @@ The authoritative release workflow and Beijing date/revision numbering are docum
 
 When local library search misses, miot can call configured external sources. Plugins register as candidates; users decide whether to enable them.
 
-1. Implement `POST /api/search/topone` with request `{ keyword, hint?: { title, artist, duration }, quality? }`. Success returns `{ code: 0, msg, data: { title, artist, album?, duration?, cover_url?, url?, plugin_entry_path?, source_data?, dedup_key?, lyric?, lyric_source? } }`; misses/errors use nonzero `code` and `data: null`. Deadline: six seconds. See the API specification dialog in miot settings; ytdlp, bili and subsonic are examples.
+1. Implement `POST /api/search/topone` with request `{ keyword, hint?: { title, artist, duration }, quality? }`. Success returns `{ code: 0, msg, data: { title, artist, album?, duration?, cover_url?, url?, plugin_entry_path?, source_data?, dedup_key?, lyric?, lyric_source? } }`. Use `code: 404` or `code: 0, data: null` for a miss. For failures, return the appropriate HTTP status or another nonzero provider code. Requests to each source share the configured timeout, which defaults to six seconds. See the API specification dialog in miot settings. Providers with an optional ranked single-result endpoint at `POST /api/search/best` can register it as their `searchPath` using the same request and response structure.
 2. Declare `inter-plugin` permission and register through `songloft.comm` during `onInit`:
 
 ```ts
