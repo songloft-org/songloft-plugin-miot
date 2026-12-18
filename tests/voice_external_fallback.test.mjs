@@ -31,7 +31,7 @@ const song = { title: '忘情水', artist: '刘德华', url: 'https://source/son
 function fixture(t, options = {}) {
   const previous = { songloft: globalThis.songloft, fetch: globalThis.fetch };
   t.after(() => { Object.assign(globalThis, previous); });
-  const requests = [], pushes = [], speech = [], localPlays = [], queuePlays = [], events = [];
+  const requests = [], pushes = [], speech = [], localPlays = [], queuePlays = [], events = [], playlistWrites = [];
   const config = {
     search_priority: options.priority || 'parallel',
     external_search_enabled: options.enabled ?? true,
@@ -47,8 +47,17 @@ function fixture(t, options = {}) {
   globalThis.songloft = {
     log: { info() { }, warn() { }, error() { } },
     plugin: { getToken: async () => 'fixture-token' },
-    playlists: { getSongs: async () => options.localSongs || [] },
+    playlists: {
+      getSongs: async () => options.playlistSongs ?? options.localSongs ?? [],
+      addSongs: async (playlistId, songIds) => {
+        playlistWrites.push([playlistId, songIds]);
+        if (options.appendError) throw new Error(options.appendError === true ? 'append unavailable' : options.appendError);
+        if (options.appendSkipped) return { added: 0, skipped: songIds.length };
+        return { added: songIds.length, skipped: 0 };
+      },
+    },
   };
+  if (options.noSdkAdd) delete globalThis.songloft.playlists.addSongs;
   globalThis.fetch = async (url, init) => {
     if (init.method === 'GET') {
       if (options.probe) return options.probe(url, init);
@@ -67,7 +76,13 @@ function fixture(t, options = {}) {
       if (options.importError) throw new Error('import unavailable');
       return { text: async () => JSON.stringify({ songs: [{ id: 42, url: '/api/v1/songs/42/play' }] }) };
     }
-    if (url === 'http://host/api/v1/playlists/7/songs') return {};
+    if (url === 'http://host/api/v1/playlists/7/songs') {
+      if (options.httpAppendError) return { ok: false, status: 500, text: async () => 'append failed' };
+      if (options.appendError || options.appendSkipped) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ added: 0, skipped: 1 }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ added: 1, skipped: 0 }) };
+    }
     assert.fail(`unexpected URL ${url}`);
   };
   const pm = {
@@ -112,7 +127,7 @@ function fixture(t, options = {}) {
     addImportedSong: (...args) => events.push(['index', ...args]),
   };
   engine.onlineSearcher = new OnlineSearcher(engine.configManager);
-  return { engine, requests, pushes, speech, localPlays, queuePlays, events, pm };
+  return { engine, requests, pushes, speech, localPlays, queuePlays, events, pm, playlistWrites };
 }
 
 async function execute(engine, action, name, entry = 'ai') {
@@ -165,10 +180,69 @@ for (const [action, name] of [['play_artist', '刘德华'], ['play_playlist', '�
   test(`${action} passes the player for configured playlist continuation`, async t => {
     const f = fixture(t, { append: '7' });
     await execute(f.engine, action, name);
-    assert.ok(f.requests.some(r => r.url.endsWith('/playlists/7/songs')));
+    assert.deepEqual(f.playlistWrites, [[7, [42]]]);
     assert.deepEqual(f.localPlays, [[7, 42]]);
+    assert.deepEqual(f.queuePlays, []);
     assert.deepEqual(f.pushes, []);
     assert.deepEqual(f.speech, []);
+  });
+  test(`${action} falls back to standalone playback when playlist append fails`, async t => {
+    const f = fixture(t, { append: '7', appendError: 'forbidden' });
+    await execute(f.engine, action, name);
+    assert.deepEqual(f.playlistWrites, [[7, [42]]]);
+    assert.deepEqual(f.localPlays, []);
+    assert.equal(f.queuePlays.length, 1);
+    assert.equal(f.queuePlays[0].id, 42);
+    assert.equal(f.pushes.length + f.queuePlays.length > 0, true);
+    assert.deepEqual(f.speech, []);
+  });
+  test(`${action} does not take over playlist when skipped song is absent`, async t => {
+    const f = fixture(t, { append: '7', appendSkipped: true, playlistSongs: [{ id: 1, title: '其他歌曲' }] });
+    await execute(f.engine, action, name);
+    assert.deepEqual(f.playlistWrites, [[7, [42]]]);
+    assert.deepEqual(f.localPlays, []);
+    assert.equal(f.queuePlays.length, 1);
+    assert.equal(f.queuePlays[0].id, 42);
+  });
+  test(`${action} treats skipped song already in playlist as appended`, async t => {
+    const f = fixture(t, { append: '7', appendSkipped: true, playlistSongs: [{ id: 1, title: '其他歌曲' }, { id: 42, title: song.title }] });
+    await execute(f.engine, action, name);
+    assert.deepEqual(f.playlistWrites, [[7, [42]]]);
+    assert.deepEqual(f.localPlays, [[7, 42]]);
+    assert.deepEqual(f.queuePlays, []);
+  });
+  test(`${action} keeps no-import behavior when both no-import and playlist append are enabled`, async t => {
+    const f = fixture(t, { noImport: true, append: '7' });
+    await execute(f.engine, action, name);
+    assert.equal(f.requests.filter(r => r.url.endsWith('/songs/remote')).length, 0);
+    assert.deepEqual(f.playlistWrites, []);
+    assert.equal(f.queuePlays[0].id, 0);
+    assert.equal(f.queuePlays[0].url, song.url);
+    assert.deepEqual(f.localPlays, []);
+    assert.deepEqual(f.pushes, []);
+  });
+  test(`${action} falls back to HTTP playlist append when SDK addSongs is unavailable`, async t => {
+    const f = fixture(t, { append: '7', noSdkAdd: true });
+    await execute(f.engine, action, name);
+    assert.equal(f.requests.filter(r => r.url.endsWith('/playlists/7/songs')).length, 1);
+    assert.deepEqual(f.localPlays, [[7, 42]]);
+    assert.deepEqual(f.queuePlays, []);
+  });
+  test(`${action} falls back to standalone playback when both playlist append paths fail`, async t => {
+    const f = fixture(t, { append: '7', noSdkAdd: true, httpAppendError: true });
+    await execute(f.engine, action, name);
+    assert.equal(f.requests.filter(r => r.url.endsWith('/playlists/7/songs')).length, 1);
+    assert.deepEqual(f.localPlays, []);
+    assert.equal(f.queuePlays.length, 1);
+    assert.equal(f.queuePlays[0].id, 42);
+  });
+  test(`${action} does not take over playlist when SDK fails and HTTP reports no write`, async t => {
+    const f = fixture(t, { append: '7', appendError: 'sdk failed' });
+    await execute(f.engine, action, name);
+    assert.deepEqual(f.playlistWrites, [[7, [42]]]);
+    assert.equal(f.requests.filter(r => r.url.endsWith('/playlists/7/songs')).length, 1);
+    assert.deepEqual(f.localPlays, []);
+    assert.equal(f.queuePlays.length, 1);
   });
   test(`${action} still searches externally when the index is unavailable`, async t => {
     const f = fixture(t, { ready: false });

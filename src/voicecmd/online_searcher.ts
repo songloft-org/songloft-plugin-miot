@@ -408,21 +408,17 @@ export class OnlineSearcher {
     }
 
     // 入库后追加到目标歌单（可选，由配置决定）
-    const pid = config.external_search_playlist_id;
+    const pid = (config.external_search_playlist_id || '').trim();
     let appendedPlaylistId: number | undefined;
     if (pid) {
-      try {
-        const plToken = await songloft.plugin.getToken();
-        const apiBase = await getHostAPIBaseUrl();
-        if (!current()) return false;
-        await fetch(`${apiBase}/api/v1/playlists/${pid}/songs`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${plToken}` },
-          body: JSON.stringify({ song_ids: [imported.id] }),
-        });
-        const pidNum = Number(pid);
-        if (!Number.isNaN(pidNum)) appendedPlaylistId = pidNum;
-      } catch (e) { songloft.log.warn(`[OnlineSearcher] 追加歌单失败: ${String(e)}`); }
+      const pidNum = Number(pid);
+      if (!Number.isInteger(pidNum) || pidNum <= 0) {
+        songloft.log.warn(`[OnlineSearcher] 目标歌单 ID 无效，跳过追加: "${pid}"`);
+      } else if (await this.appendSongToPlaylist(pidNum, imported.id)) {
+        appendedPlaylistId = pidNum;
+      } else {
+        songloft.log.warn(`[OnlineSearcher] 追加歌单失败 playlist=${pidNum} song=${imported.id}，改为单曲播放`);
+      }
     }
     if (!current()) return false;
 
@@ -490,6 +486,87 @@ export class OnlineSearcher {
 
     songloft.log.info('[OnlineSearcher] Playing online song: ' + song.title + ' - ' + song.artist + ' url=' + playUrl);
     return true;
+  }
+
+  /**
+   * 把导入的歌曲追加到目标歌单，只有确认写入成功才返回 true。
+   *
+   * 优先走宿主 SDK（songloft.playlists.addSongs，带插件权限并返回 added/skipped）；
+   * SDK 不可用、报错或未写入时再尝试 HTTP 接口，且两条路径都校验结果。旧实现直接
+   * fetch 且不看响应，接口失败时仍把目标歌单当成已追加去接管播放，导致歌曲没有进
+   * 歌单、播放也落到单曲回退路径。
+   */
+  private async appendSongToPlaylist(playlistId: number, songId: number): Promise<boolean> {
+    const playlists: any = songloft.playlists;
+    if (playlists && typeof playlists.addSongs === 'function') {
+      try {
+        const result = await playlists.addSongs(playlistId, [songId]);
+        const added = Number(result?.added) || 0;
+        const skipped = Number(result?.skipped) || 0;
+        if (added > 0) {
+          songloft.log.info(`[OnlineSearcher] 已追加到歌单 playlist=${playlistId} song=${songId} added=${added} skipped=${skipped}`);
+          return true;
+        }
+        // skipped 既可能是「已在歌单中」也可能是「类型不兼容」，必须回查歌单确认。
+        if (await this.playlistContainsSong(playlistId, songId)) {
+          songloft.log.info(`[OnlineSearcher] 歌曲已在目标歌单中 playlist=${playlistId} song=${songId} skipped=${skipped}`);
+          return true;
+        }
+        songloft.log.warn(`[OnlineSearcher] 宿主 SDK 追加歌单未写入歌曲 playlist=${playlistId} song=${songId} result=${JSON.stringify(result)}，尝试 HTTP 接口`);
+      } catch (e) {
+        songloft.log.warn(`[OnlineSearcher] 宿主 SDK 追加歌单失败 playlist=${playlistId} song=${songId}: ${String(e)}，尝试 HTTP 接口`);
+      }
+    }
+    try {
+      const plToken = await songloft.plugin.getToken();
+      const apiBase = await getHostAPIBaseUrl();
+      const resp = await fetch(`${apiBase}/api/v1/playlists/${playlistId}/songs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${plToken}` },
+        body: JSON.stringify({ song_ids: [songId] }),
+      });
+      if (resp && resp.ok === false) {
+        const text = typeof resp.text === 'function' ? await resp.text().catch(() => '') : '';
+        songloft.log.warn(`[OnlineSearcher] HTTP 追加歌单失败 playlist=${playlistId} song=${songId} status=${resp.status} body=${String(text).slice(0, 200)}`);
+        return false;
+      }
+      let bodyText = '';
+      try {
+        if (resp && typeof resp.text === 'function') bodyText = await resp.text();
+      } catch {}
+      if (await this.playlistContainsSong(playlistId, songId)) {
+        songloft.log.info(`[OnlineSearcher] 已通过 HTTP 追加到歌单 playlist=${playlistId} song=${songId}`);
+        return true;
+      }
+      if (bodyText) {
+        try {
+          const parsed = JSON.parse(bodyText);
+          if (Number(parsed?.added) > 0) {
+            songloft.log.info(`[OnlineSearcher] 已通过 HTTP 追加到歌单 playlist=${playlistId} song=${songId} added=${parsed.added}`);
+            return true;
+          }
+          songloft.log.warn(`[OnlineSearcher] HTTP 追加歌单未写入歌曲 playlist=${playlistId} song=${songId} body=${bodyText.slice(0, 200)}`);
+          return false;
+        } catch {
+          // 非 JSON 响应体继续按 2xx 成功处理
+        }
+      }
+      songloft.log.info(`[OnlineSearcher] HTTP 追加歌单返回成功 playlist=${playlistId} song=${songId} status=${resp?.status}`);
+      return true;
+    } catch (e) {
+      songloft.log.warn(`[OnlineSearcher] HTTP 追加歌单失败 playlist=${playlistId} song=${songId}: ${String(e)}`);
+      return false;
+    }
+  }
+
+  private async playlistContainsSong(playlistId: number, songId: number): Promise<boolean> {
+    try {
+      const songs = await songloft.playlists.getSongs(playlistId, { limit: 100000 } as any);
+      return Array.isArray(songs) && songs.some((song: any) => Number(song?.id) === songId);
+    } catch (e) {
+      songloft.log.warn(`[OnlineSearcher] 回查目标歌单失败 playlist=${playlistId}: ${String(e)}`);
+      return false;
+    }
   }
 
   /**
