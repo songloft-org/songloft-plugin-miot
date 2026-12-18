@@ -2429,6 +2429,17 @@ export default function VoiceSettings(props: any) {
                 </NativeView>
               ) : null}
             </NativeView>
+            {vm.appendPlaylistEnabled &&
+            vm.state.config.external_search_no_import ? (
+              <NativeView className="dependency-hint">
+                <SlIcon name="warning" size={18}></SlIcon>
+                <NativeView>
+                  <text>
+                    开启「不入库直接播放」时不会入库，也不会追加到歌单。
+                  </text>
+                </NativeView>
+              </NativeView>
+            ) : null}
             <NativeView className="card-title">
               <text>已安装搜索源</text>
             </NativeView>
