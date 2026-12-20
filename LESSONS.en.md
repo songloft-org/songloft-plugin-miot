@@ -10,6 +10,13 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Cover scheduled playback when testing startup index retries
+
+- The log attached to [songloft-org/songloft#644](https://github.com/songloft-org/songloft/issues/644) recorded an `interrupted` index refresh. On plugin baseline `0c2abfd`, startup attempted one refresh, and scheduled playback failed immediately while the index was unavailable. The index reads songs and playlists through the host bridge. Speaker account token refresh is a separate flow, and the timing in the log does not establish a causal link.
+- Share one refresh across startup and concurrent callers, let each attempt settle before backing off, and give each caller its own timeout. Both regressions failed on the old code when the first library read reported `interrupted` on Linux with Node 22.17.1. After the fix, the scheduled task requested the specified track, persistent failure stopped after three attempts, and a later request rebuilt the index. Seen 1× (2026-12-20).
+- Load the bytecode package in the host QuickJS runtime at `441032b`. After the first `playlists.list` call reported `interrupted`, the plugin's `/indexing/status` reported a ready index and playlist cache with one song and one playlist.
+- In the same-day review, a task with two target devices started a fourth library read when the first device exhausted its three attempts. Share one readiness wait across the task. With persistent failure, both targets recorded an unavailable index and the task stopped after three reads. The Seen count stays the same.
+
 ### Distinguish search misses from rejected results
 
 - On plugin baseline `fc64a0e` for [songloft-org/songloft#641](https://github.com/songloft-org/songloft/issues/641), the voice handler accepted stale single-song memory before playback and could import a direct link that returned HTTP 403. Use the real index to check artist and artist-plus-title requests. Assert shuffle queue membership, the played song ID, and writes to voice memory.

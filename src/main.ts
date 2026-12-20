@@ -264,7 +264,7 @@ async function onInit(): Promise<void> {
   authService.autoLoginAll().catch((e) => {
     songloft.log.error('autoLoginAll failed: ' + String(e));
   });
-  // 异步刷新索引，不阻塞插件初始化
+  // 宿主曲库与音箱账号登录独立。后台构建索引，刷新失败时由索引管理器重试。
   setTimeout(() => {
     indexingManager
       .refresh()

@@ -79,6 +79,11 @@ export class TaskExecutor {
       }];
     }
 
+    const playsPlaylist = task.action === 'play_playlist' || task.action === 'play_playlist_from';
+    const indexReady = playsPlaylist && (task.params?.playlist_name || task.params?.playlist_id)
+      ? this.indexingManager.waitForReady()
+      : undefined;
+
     const logs: TaskLog[] = [];
     // 去重：若多个目标设备同属一个组，处理首个目标时 GroupCoordinator 已 fan-out 给
     // 组内其他成员，后续再把这些成员作为独立目标处理会重复下发，故跳过已被带动的设备。
@@ -89,7 +94,7 @@ export class TaskExecutor {
         songloft.log.info(`[TaskExecutor] 跳过已被同组带动的目标设备 device=${target.deviceId}`);
         continue;
       }
-      const log = await this.executeOnDevice(task, target);
+      const log = await this.executeOnDevice(task, target, indexReady);
       logs.push(log);
       covered.add(key);
       // 仅当本设备执行成功（fan-out 确实发生过）才把同组其他成员标记为已覆盖；
@@ -232,7 +237,7 @@ export class TaskExecutor {
   /**
    * 在单个设备上执行任务
    */
-  private async executeOnDevice(task: ScheduledTask, target: DeviceTarget): Promise<TaskLog> {
+  private async executeOnDevice(task: ScheduledTask, target: DeviceTarget, indexReady?: Promise<boolean>): Promise<TaskLog> {
     const log: TaskLog = {
       task_id: task.id,
       task_name: task.name,
@@ -247,6 +252,9 @@ export class TaskExecutor {
     );
 
     try {
+      if (indexReady && !(await indexReady)) {
+        throw new Error('歌曲索引尚未就绪，请稍后重试');
+      }
       let message: string;
 
       switch (task.action) {
@@ -297,10 +305,6 @@ export class TaskExecutor {
   private async executePlayPlaylist(target: DeviceTarget, params: TaskParams, withSong: boolean): Promise<string> {
     if (!params.playlist_name && !params.playlist_id) {
       throw new Error('未指定歌单名称');
-    }
-
-    if (!this.indexingManager.isIndexReady()) {
-      throw new Error('歌曲索引尚未就绪，请确保已刷新索引');
     }
 
     // 通过名称或 ID 查找歌单（前端选择器产出 playlist_id，语音口令产出 playlist_name）。
