@@ -71,6 +71,18 @@ export class MinaService {
   /** 缓存设备ID → MIoT DID（MiIO RPC 使用） */
   private deviceMiotDIDCache: Map<string, string>;
   private interruptions = new Map<string, object>();
+  /**
+   * 待消费的曲目元数据队列（按设备）。
+   * 外部插件（如洛雪音源）的主投送走自己的后端，只能下发 /mina/play-url 的三字段，
+   * 设备于是拿到 default_cover_id 这个占位曲库 ID，触屏永远显示占位曲目、永远没有歌词。
+   * 前端可以在每次起投前先把「歌名/歌手」登记到这里，play-url 到来时补上，
+   * 于是 preparePlayURL 走 searchAudioId() 匹配真实 audioID。
+   */
+  private pendingPlayMeta = new Map<string, Array<{ title: string; artist: string; expires: number }>>();
+  private static readonly PLAY_META_TTL_MS = 20000;
+  /** 最近一次被消费的元数据：同一次起投的重试（play-url 重发）沿用它，避免错配到下一首。 */
+  private lastPlayMeta = new Map<string, { meta: PlayMetadata; at: number }>();
+  private static readonly PLAY_META_MAX = 4;
   private onControl?: (account: string, device: string) => void;
   setOnControl(callback: (account: string, device: string) => void): void { this.onControl = callback; }
   notifyControl(account: string, device: string): void { this.onControl?.(account, device); }
@@ -142,6 +154,42 @@ export class MinaService {
 
   // ===== 播放控制 =====
 
+  /** 登记一条待消费的曲目元数据；返回队列长度（0 表示被忽略）。 */
+  pushPlayMeta(accountId: string, deviceId: string, meta: { title?: string; artist?: string }): number {
+    const title = String(meta?.title || '').trim();
+    if (!title) return 0;
+    const key = this.playbackKey(accountId, deviceId);
+    const list = (this.pendingPlayMeta.get(key) || []).filter(i => i.expires > Date.now());
+    list.push({
+      title,
+      artist: String(meta?.artist || '').trim(),
+      expires: Date.now() + MinaService.PLAY_META_TTL_MS,
+    });
+    while (list.length > MinaService.PLAY_META_MAX) list.shift();
+    this.pendingPlayMeta.set(key, list);
+    return list.length;
+  }
+
+  /** 取走一条未过期的曲目元数据；没有则返回 undefined（调用方回退旧行为）。 */
+  private takePlayMeta(accountId: string, deviceId: string): PlayMetadata | undefined {
+    const key = this.playbackKey(accountId, deviceId);
+    const list = (this.pendingPlayMeta.get(key) || []).filter(i => i.expires > Date.now());
+    const item = list.shift();
+    if (list.length) this.pendingPlayMeta.set(key, list);
+    else this.pendingPlayMeta.delete(key);
+    if (item) {
+      const meta = { title: item.title, artist: item.artist };
+      this.lastPlayMeta.set(key, { meta, at: Date.now() });
+      return meta;
+    }
+    // 队列空：同一次起投的重试（play-url 被重发）沿用 5s 内刚消费过的那条，
+    // 超过 5s 一律返回 undefined，宁可回退占位也不把上一首的元数据套到新歌上。
+    const last = this.lastPlayMeta.get(key);
+    if (last && Date.now() - last.at < 5000) return last.meta;
+    this.lastPlayMeta.delete(key);
+    return undefined;
+  }
+
   private playbackKey(accountId: string, deviceId: string): string {
     return JSON.stringify([accountId, deviceId]);
   }
@@ -193,10 +241,19 @@ export class MinaService {
 
   /** 分组先并发准备型号、歌词与必要的预停，再统一下发；返回值与成员顺序一致。 */
   async playURLs(targets: DeviceTargetRef[], url: string, song?: string | PlayMetadata, current?: () => boolean): Promise<boolean[]> {
+    // 分组时主设备登记的元数据同步给其余成员，避免只有一台显示正确曲目。
+    let resolved = song;
+    if (!resolved && targets.length) {
+      const lead = this.takePlayMeta(targets[0].account_id, targets[0].device_id);
+      if (lead) {
+        resolved = lead;
+        for (const t of targets.slice(1)) this.pushPlayMeta(t.account_id, t.device_id, lead);
+      }
+    }
     // 同一设备只能占位一次，否则第二个占位会等待第一个释放，形成死锁。
     const keys = targets.map(t => this.playbackKey(t.account_id, t.device_id));
     const members = new Map(keys.map((key, index) => [key, targets[index]]));
-    const prepared = await Promise.all(Array.from(members.values(), t => this.preparePlayURL(t.account_id, t.device_id, url, song, current)));
+    const prepared = await Promise.all(Array.from(members.values(), t => this.preparePlayURL(t.account_id, t.device_id, url, resolved, current)));
     const reservations = prepared.flatMap(play => play ? [play.reserve()] : []);
     let pending: Promise<boolean>[];
     try {
@@ -230,11 +287,13 @@ export class MinaService {
       if (playbackURL !== url) {
         songloft.log.info('[MinaService] Encoded Songloft playback query separators for device=' + deviceId);
       }
+      // 调用方没带元数据时，消费前端登记的那一条（外部插件直推的场景）。
+      const meta = song || this.takePlayMeta(accountId, deviceId);
       const play = await client.preparePlayByUrl(deviceId, playbackURL, hardware, config.music_api_model_disabled || [],
         !!config.indicator_light_enabled, config.default_cover_id,
-        typeof song === 'string'
-          ? { enabled: !!config.touchscreen_lyrics_enabled, songName: song || '' }
-          : { enabled: !!config.touchscreen_lyrics_enabled, metadata: song }, isCurrent);
+        typeof meta === 'string'
+          ? { enabled: !!config.touchscreen_lyrics_enabled, songName: meta || '' }
+          : { enabled: !!config.touchscreen_lyrics_enabled, metadata: meta }, isCurrent);
       if (!isCurrent()) return null;
       return {
         reserve: () => client.reservePlaybackQueue(deviceId),
