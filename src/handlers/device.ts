@@ -106,18 +106,52 @@ export function registerDeviceHandlers(
   router.post('/mina/play-url', async (req: HTTPRequest) => {
     try {
       const body = parseBody(req);
-      const { account_id, device_id, url } = body;
+      const { account_id, device_id, url, song_name, singer, artist, title } = body;
       if (!account_id) {
         return jsonResponse({ success: false, error: 'account_id is required' });
       }
       if (!device_id || !url) {
         return jsonResponse({ success: false, error: 'device_id and url are required' });
       }
-      const ok = await groupCoordinator.playURL(account_id, device_id, url);
+      // 透传外部插件（如洛雪音源）带来的曲目元数据：有元数据时 client.preparePlayByUrl()
+      // 会走 searchAudioId()，把「歌名-歌手」匹配成小米云端曲库 audioID，触屏音箱据此显示
+      // 正确的曲名/歌手/封面并拉取本机歌词。云端无收录时仍回退 default_cover_id，
+      // 行为与旧版一致（不带元数据的调用完全等价）。
+      const songTitle = String(title || song_name || '').trim();
+      const songArtist = String(artist || singer || '').trim();
+      const song = songTitle ? { title: songTitle, artist: songArtist } : undefined;
+      const ok = await groupCoordinator.playURL(account_id, device_id, url, song);
       if (!ok) {
         return jsonResponse({ success: false, error: 'failed to play url' });
       }
       return jsonResponse({ success: true, data: { message: 'playing url' } });
+    } catch (e: any) {
+      return jsonResponse({ success: false, error: e.message || String(e) });
+    }
+  });
+
+  // POST /mina/play-meta - 登记下一首待播放曲目（供不带元数据的 /mina/play-url 补全）
+  // 外部插件的主投送走后端，只发 {account_id, device_id, url}；设备据此只能拿到
+  // default_cover_id 占位曲库 ID，触屏显示占位曲目且无歌词。前端在起投前先登记
+  // 「歌名/歌手」，play-url 到来时会消费一条，进而匹配云端曲库真实 audioID。
+  router.post('/mina/play-meta', async (req: HTTPRequest) => {
+    try {
+      const body = parseBody(req);
+      const { account_id, device_id } = body;
+      const title = String(body.title || body.song_name || body.name || '').trim();
+      const artist = String(body.artist || body.singer || '').trim();
+      if (!account_id) {
+        return jsonResponse({ success: false, error: 'account_id is required' });
+      }
+      if (!device_id) {
+        return jsonResponse({ success: false, error: 'device_id is required' });
+      }
+      if (!title) {
+        return jsonResponse({ success: false, error: 'title is required' });
+      }
+      const queued = minaService.pushPlayMeta(account_id, device_id, { title, artist });
+      songloft.log.info(`[/mina/play-meta] queued=${queued} device=${device_id} song=${artist ? title + '-' + artist : title}`);
+      return jsonResponse({ success: true, data: { queued } });
     } catch (e: any) {
       return jsonResponse({ success: false, error: e.message || String(e) });
     }
@@ -301,7 +335,7 @@ export function registerDeviceHandlers(
   // GET /mina/status - 纯物理状态探针 (Physical Telemetry Probe)
   // =====================================================================================
   // 核心原则：
-  //   1. 读写分离：本接口属于数据平面 (Data Plane)，纯只读，绝不改变系统及硬件状态。
+  //   1. 读写分离：本接口属于数据平面 (Data Plane)，纯粹只读，绝不改变系统及硬件状态。
   //   2. 绝对真实：穿透一切业务逻辑掩盖，如实反馈硬件底层状态。
   //
   // 【集成指南 (Integration Guide)】：给第三方插件开发者的务实建议
