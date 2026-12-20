@@ -197,7 +197,13 @@ export class MinaHTTPClient {
     if (useMusicAPI) {
       const fallbackAudioId = customAudioId || DEFAULT_MUSIC_AUDIO_ID;
       const lyricsTarget = lyricsMode?.enabled ? lyricsMode.metadata || lyricsMode.songName || '' : null;
-      const audioId = lyricsTarget === null ? fallbackAudioId : await this.searchAudioId(lyricsTarget, fallbackAudioId);
+      const matchedAudioId = lyricsTarget === null ? '' : await this.searchAudioId(lyricsTarget);
+      if (lyricsTarget !== null && !matchedAudioId) {
+        // 连「同名单曲」都没搜到：按调用方给的兜底 ID（默认 default_cover_id）占位，
+        // 屏显会是占位曲目、无歌词，但播放与投送行为不受影响。
+        songloft.log.warn(`[MinaClient] no same-name match for song=${this.formatPlayMetadataForLog(lyricsTarget)}; using fallback audioID=${fallbackAudioId}`);
+      }
+      const audioId = matchedAudioId || fallbackAudioId;
       if (needPreStopBeforeMusicAPI(hardware) && !(await this.preStopBeforePlay(deviceId, current))) {
         return async () => false;
       }
@@ -268,18 +274,23 @@ export class MinaHTTPClient {
 
   /**
    * 搜索云端曲库匹配歌曲，返回真实 audioID（供触屏音箱拉取歌词/封面）
-   * 参照 xiaomusic _get_audio_id：按「歌名完全相等 + 歌手包含匹配」精确命中
+   *
+   * 与 xiaomusic 的 `_get_audio_id` 同源，但**不再兜底取首条结果**：首条经常是同名不同
+   * 歌手、DJ 版、翻唱版，套上去会让触屏显示成别人的歌、歌词也对不上。现在按
+   * 「歌名（严格/去版本后缀）+ 歌手命中」打分，只有高置信候选才使用；
+   * 否则返回空串，调用方改用直链播放（宁可不显示，也不显示错的）。
+   *
    * @param target - 歌曲信息；字符串参数兼容旧的「歌名-歌手」格式
-   * @param fallbackAudioId - 默认封面/歌词 ID；无结果或失败时返回
-   * @returns 匹配到的 audioID；无结果或失败返回 fallbackAudioId
+   * @param fallbackAudioId - 调用方给的兜底音频 ID；**不再用来掩盖未命中**，
+   *   仅当传入显式 ID（如配置里的 default_cover_id）且调用方需要时才由调用方决定
+   * @returns 命中的 audioID；无高置信候选返回空串
    */
   async searchAudioId(target: string | PlayMetadata, fallbackAudioId = DEFAULT_MUSIC_AUDIO_ID): Promise<string> {
-    let audioId = fallbackAudioId || DEFAULT_MUSIC_AUDIO_ID;
     const parsed = this.normalizePlayMetadata(target);
     const query = parsed.artist ? `${parsed.title}-${parsed.artist}` : parsed.title;
     if (!query) {
-      songloft.log.info('[MinaClient] searchAudioId empty name, using default audioID');
-      return audioId;
+      songloft.log.info('[MinaClient] searchAudioId empty name, no confident match');
+      return '';
     }
 
     const params: Record<string, string> = {
@@ -302,46 +313,113 @@ export class MinaHTTPClient {
     );
     const songList = result?.data?.songList;
     if (!songList || songList.length === 0) {
-      songloft.log.info(`[MinaClient] searchAudioId no match for: ${query}, using default audioID=${audioId}`);
-      return audioId;
+      songloft.log.info(`[MinaClient] searchAudioId no match for: ${query}`);
+      return '';
     }
 
-    const selectedReason = 'first-result';
+    const targetTitle = this.normalizeForMatch(parsed.title);
+    const targetTitleLoose = this.stripVersionSuffix(parsed.title);
+    const tokens = this.artistTokens(parsed.artist);
 
-    const candidates = songList.slice(0, 6).map((song, index) => ({
-      index,
-      audioID: song.audioID || '',
-      songID: song.songID || '',
-      name: song.name || '',
-      artist: song.artist?.name || '',
-    }));
-    songloft.log.info(`[MinaClient] searchAudioId candidates query=${query} fallbackAudioID=${fallbackAudioId} candidates=${this.summarizeForLog(candidates, 1200)}`);
-    songloft.log.info(`[MinaClient] searchAudioId rawSongs query=${query} resultCode=${result?.code ?? 'unknown'} rawSongs=${this.summarizeForLog(songList.slice(0, 6), 4000)}`);
-
-    audioId = songList[0].audioID || audioId;
-
-    const targetSong = parsed.title;
-    let firstArtist = parsed.artist;
-    if (firstArtist) {
-      for (const sep of [';', '；', ',', '，', '&', '、', '/']) {
-        firstArtist = firstArtist.split(sep).join('|');
+    type Scored = {
+      index: number; audioID: string; name: string; artist: string;
+      nameScore: number; artistScore: number; total: number;
+    };
+    const scored: Scored[] = songList.slice(0, 6).map((song, index) => {
+      const sName = this.normalizeForMatch(song.name || '');
+      const sNameLoose = this.stripVersionSuffix(song.name || '');
+      const sArtist = this.normalizeForMatch(song.artist?.name || '');
+      let nameScore = 0;
+      if (sName && targetTitle) {
+        if (sName === targetTitle) nameScore = 4;
+        else if (sNameLoose && sNameLoose === targetTitleLoose) nameScore = 3;
+        else if (sName.includes(targetTitle) || targetTitle.includes(sName)) nameScore = 2;
       }
-      firstArtist = firstArtist.split('|')[0].trim();
-    }
-
-    for (const song of songList) {
-      const sName = song.name || '';
-      const sArtist = song.artist?.name || '';
-      if (targetSong.toLowerCase() === sName.toLowerCase()) {
-        if (!firstArtist || sArtist.toLowerCase().includes(firstArtist.toLowerCase())) {
-          audioId = song.audioID || audioId;
-          break;
+      let artistScore = 2; // 目标没带歌手：中性，只靠歌名
+      if (tokens.length) {
+        if (!sArtist) {
+          // 候选没写歌手：只有歌名严格相等时才当中性（否则无从判断是不是同一版）
+          artistScore = nameScore >= 4 ? 2 : 0;
+        } else {
+          artistScore = tokens.some(t => sArtist.includes(t) || t.includes(sArtist)) ? 3 : 0;
         }
       }
+      return {
+        index,
+        audioID: song.audioID || '',
+        name: song.name || '',
+        artist: song.artist?.name || '',
+        nameScore,
+        artistScore,
+        total: nameScore + artistScore,
+      };
+    });
+
+    songloft.log.info(
+      `[MinaClient] searchAudioId candidates query=${query} fallbackAudioID=${fallbackAudioId} ` +
+      `scored=${this.summarizeForLog(scored, 1200)}`,
+    );
+
+    const byScore = (a: Scored, b: Scored) =>
+      (b.total - a.total) || (b.nameScore - a.nameScore) || (b.artistScore - a.artistScore) || (a.index - b.index);
+
+    // 一级：歌名相等 + 歌手命中（最可靠）。
+    const confident = scored
+      .filter(s => s.audioID && s.nameScore >= 3 && s.artistScore >= 3)
+      .sort(byScore)[0];
+    if (confident) {
+      songloft.log.info(
+        `[MinaClient] searchAudioId selected query=${query} audioID=${confident.audioID} ` +
+        `reason=name+artist hit name=${confident.name} artist=${confident.artist} ` +
+        `score=${confident.total} targetSong=${parsed.title} targetArtist=${parsed.artist || ''}`,
+      );
+      return confident.audioID;
     }
 
-    songloft.log.info(`[MinaClient] searchAudioId selected query=${query} audioID=${audioId} reason=${selectedReason} targetSong=${targetSong} targetArtist=${firstArtist || ''}`);
-    return audioId;
+    // 二级：歌名相等但歌手未命中 —— 取「同名单曲」里的最优候选。
+    const sameName = scored
+      .filter(s => s.audioID && s.nameScore >= 3)
+      .sort(byScore)[0];
+    if (sameName) {
+      songloft.log.warn(
+        `[MinaClient] searchAudioId selected query=${query} audioID=${sameName.audioID} ` +
+        `reason=name-only (歌手未命中) name=${sameName.name} artist=${sameName.artist} ` +
+        `score=${sameName.total} targetSong=${parsed.title} targetArtist=${parsed.artist || ''}`,
+      );
+      return sameName.audioID;
+    }
+
+    // 三级：连同名都没有 —— 返回空串，由调用方用 default_cover_id 占位兜底。
+    songloft.log.warn(`[MinaClient] searchAudioId no same-name match query=${query}`);
+    return '';
+  }
+
+  /** 归一化：小写、去空白、全角括号转半角，便于严格比较。 */
+  private normalizeForMatch(value?: string): string {
+    return String(value || '')
+      .toLowerCase()
+      .replace(/[\s\u3000]/g, '')
+      .replace(/（/g, '(')
+      .replace(/）/g, ')')
+      .replace(/[【\[]/g, '(')
+      .replace(/[】\]]/g, ')')
+      .trim();
+  }
+
+  /** 去掉版本后缀（括号内容、破折号后缀），用于「差一个版本标记」的宽松比较。 */
+  private stripVersionSuffix(value?: string): string {
+    return this.normalizeForMatch(value)
+      .replace(/\([^)]*\)/g, '')
+      .replace(/[-—~～].*$/, '')
+      .trim();
+  }
+
+  /** 把「A/B、A、B、A feat. B」拆成若干歌手 token。 */
+  private artistTokens(value?: string): string[] {
+    return String(value || '')
+      .split(/[;,，；&、/|]|\bfeat\.?|\bft\.?/i)
+      .map(part => this.normalizeForMatch(part))
+      .filter(part => part.length > 0);
   }
 
   private normalizePlayMetadata(target: string | PlayMetadata): PlayMetadata {
