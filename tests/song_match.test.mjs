@@ -147,6 +147,53 @@ test('parallel higher external score wins even when local returns first', async 
   assert.deepEqual(played, ['external_search']);
 });
 
+test('a short song title does not match part of a longer artist name', () => {
+  assert.equal(songMatchScore('传奇', '传奇', '王菲'), 100);
+  assert.ok(songMatchScore('传奇', '月亮之上', '凤凰传奇') < 70);
+  assert.ok(songMatchScore('传奇', '最炫民族风', '凤凰传奇') < 70);
+  // 完整歌手名、常见简称、多歌手署名和双语署名仍可命中。
+  assert.ok(songMatchScore('凤凰传奇', '月亮之上', '凤凰传奇') >= 70);
+  assert.ok(songMatchScore('杰伦 稻香', '稻香', '周杰伦') >= 70);
+  assert.ok(songMatchScore('周杰伦 稻香', '稻香', '周杰伦 / 王力宏') >= 70);
+  assert.ok(songMatchScore('周杰伦 稻香', '稻香', 'Jay周杰伦') >= 70);
+  assert.ok(songMatchScore('邓紫棋 泡沫', '泡沫', 'G.E.M.邓紫棋') >= 70);
+  assert.ok(songMatchScore('Taylor Swift Love Story', 'Love Story', 'Taylor Swift') >= 70);
+});
+
+test('voice lookup misses an unrelated artist-only match and still finds the exact title', async t => {
+  const service = engine(t);
+  const phoenix = [
+    { id: 1, title: '月亮之上', artist: '凤凰传奇', type: 'music', url: '/song/1' },
+    { id: 2, title: '最炫民族风', artist: '凤凰传奇', type: 'music', url: '/song/2' },
+  ];
+  const legend = { id: 3, title: '传奇', artist: '王菲', type: 'music', url: '/song/3' };
+  const createIndex = async songs => {
+    globalThis.songloft.songs = {
+      list: async () => songs,
+      getById: async id => songs.find(song => song.id === id),
+      search: async () => songs,
+    };
+    globalThis.songloft.playlists = {
+      list: async () => [{ id: 7, name: '列表', song_count: songs.length }],
+      getSongs: async () => songs,
+    };
+    const index = new IndexingManager();
+    assert.equal((await index.refresh()).success, true);
+    assert.equal(await index.waitForPlaylistCache(), true);
+    return index;
+  };
+
+  service.indexingManager = await createIndex(phoenix);
+  assert.equal(await service.findLocalSongCandidate('传奇'), null);
+  assert.equal((await service.indexingManager.findVoiceSong('凤凰传奇', 70))?.loc?.songId, 1);
+
+  service.indexingManager = await createIndex([...phoenix, legend]);
+  const candidate = await service.findLocalSongCandidate('传奇');
+  assert.equal(candidate?.source, 'local_index');
+  assert.equal(candidate?.loc.songTitle, '传奇');
+  assert.equal(candidate?.loc.artist, '王菲');
+});
+
 test('config handler persists and reloads the threshold, including zero and limits', async t => {
   storageOf(t);
   const manager = new ConfigManager(), router = createRouter();

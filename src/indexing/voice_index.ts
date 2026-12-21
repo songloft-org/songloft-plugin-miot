@@ -66,7 +66,7 @@ export class VoiceSongIndex {
       track,
       order,
       title: prepared?.title ?? prepareVoiceField(track.titleLower),
-      artist: prepared?.artist ?? prepareVoiceField(track.artistLower),
+      artist: prepared?.artist ?? prepareVoiceField(track.artistLower, [track.artist]),
     };
     variants.set(key, entry);
     this.entries.add(entry);

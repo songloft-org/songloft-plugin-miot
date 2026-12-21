@@ -80,16 +80,29 @@ export interface VoiceField {
   syllables: string[];
   characterMask: number;
   syllableMask: number;
+  /** 歌手署名拆分后的归一化键（含完整署名），用于限制部分命中。 */
+  credits?: string[];
 }
 
-function prepareField(text: string): VoiceField {
+function prepareField(text: string, credits?: string[]): VoiceField {
   const characters = Array.from(text);
   const syllables = toPinyin(text).split(' ');
-  return { text, characters, syllables, characterMask: unitMask(characters), syllableMask: unitMask(syllables) };
+  return { text, characters, syllables, characterMask: unitMask(characters), syllableMask: unitMask(syllables), credits };
 }
 
-export function prepareVoiceField(text: string): VoiceField {
-  return prepareField(normalize(text));
+export function prepareVoiceField(text: string, credits?: string[]): VoiceField {
+  const normalized = normalize(text);
+  const segments = new Set<string>();
+  if (normalized) segments.add(normalized);
+  for (const credit of credits ?? [text || '']) {
+    const whole = normalize(credit);
+    if (whole) segments.add(whole);
+    for (const part of (credit || '').split(/[/,，、;；&＆]/u)) {
+      const key = normalize(part);
+      if (key) segments.add(key);
+    }
+  }
+  return prepareField(normalized, segments.size ? [...segments] : undefined);
 }
 
 function similarityScore(
@@ -108,10 +121,36 @@ function similarityScore(
   return similarity(query, field) * weight;
 }
 
-function fieldScore(query: VoiceField, field: VoiceField, minimum: number): number {
+const CJK_ONLY_RE = /^[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+$/;
+const SCRIPT_RUN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+|[a-z0-9]+/g;
+
+/**
+ * 歌手名包含查询词时的得分。
+ * 完整命中某个署名（如「周杰伦 / 王力宏」中的一位）或双语署名里的完整中文名
+ * （如「Jay周杰伦」里的「周杰伦」）仍按 95 分计；只覆盖歌手名一部分时要求覆盖
+ * 大部分字符，避免「传奇」命中「凤凰传奇」。英文/混合词保留原有包含匹配。
+ */
+function artistContainmentScore(query: VoiceField, field: VoiceField): number {
+  if (!CJK_ONLY_RE.test(query.text)) return 95;
+  if (query.characters.length < 2) return 0;
+  const covered = (value: string): boolean => {
+    if (value === query.text) return true;
+    if (!value.includes(query.text)) return false;
+    return query.characters.length / Array.from(value).length >= 2 / 3;
+  };
+  for (const credit of field.credits?.length ? field.credits : [field.text]) {
+    if (covered(credit)) return 95;
+    for (const run of credit.match(SCRIPT_RUN_RE) ?? []) {
+      if (covered(run)) return 95;
+    }
+  }
+  return 0;
+}
+
+function fieldScore(query: VoiceField, field: VoiceField, minimum: number, artist = false): number {
   if (!query.text || !field.text) return 0;
   if (query.text === field.text) return 100;
-  if (field.text.includes(query.text)) return 95;
+  if (field.text.includes(query.text)) return artist ? artistContainmentScore(query, field) : 95;
   const q = query.characters, f = field.characters;
   // A returned short title must cover the requested title, rather than win by substring alone.
   if (query.text.includes(field.text)) return 90 * f.length / q.length;
@@ -122,7 +161,7 @@ function fieldScore(query: VoiceField, field: VoiceField, minimum: number): numb
 }
 
 export function prepareVoiceQuery(query: string) {
-  const tokens = segmentQuery(query).map(normalize).filter(Boolean).map(prepareField);
+  const tokens = segmentQuery(query).map(normalize).filter(Boolean).map(text => prepareField(text));
   const wholeQuery = normalize(query);
   const exactKeys = new Set<string>();
   if (tokens.length) {
@@ -139,7 +178,7 @@ export function prepareVoiceQuery(query: string) {
       const token = tokens[index];
       const needed = Math.max(0, minimum * tokens.length - total - (tokens.length - index - 1) * 100 - 1e-9);
       const combined = a && (token.text === t + a || token.text === a + t) ? 95 : 0;
-      const value = token.text === t ? 100 : Math.max(fieldScore(token, title, needed), fieldScore(token, artist, needed / 0.9) * 0.9, combined);
+      const value = token.text === t ? 100 : Math.max(fieldScore(token, title, needed), fieldScore(token, artist, needed / 0.9, true) * 0.9, combined);
       if (value < needed || (value === 0 && token.characters.length >= 2)) return 0;
       total += value;
     }
@@ -148,9 +187,10 @@ export function prepareVoiceQuery(query: string) {
   return { exactKeys, score };
 }
 
-export function prepareSongMatch(query: string): (title: string, artist: string) => number {
+export function prepareSongMatch(query: string): (title: string, artist: string, artistRaw?: string) => number {
   const matcher = prepareVoiceQuery(query);
   const fields = new Map<string, VoiceField>();
+  const artistFields = new Map<string, VoiceField>();
   const field = (text: string): VoiceField => {
     let prepared = fields.get(text);
     if (!prepared) {
@@ -159,7 +199,16 @@ export function prepareSongMatch(query: string): (title: string, artist: string)
     }
     return prepared;
   };
-  return (title, artist) => matcher.score(field(title), field(artist));
+  const artistField = (text: string, raw: string): VoiceField => {
+    const key = raw + '\n' + text;
+    let prepared = artistFields.get(key);
+    if (!prepared) {
+      prepared = prepareVoiceField(text, [raw]);
+      artistFields.set(key, prepared);
+    }
+    return prepared;
+  };
+  return (title, artist, artistRaw = artist) => matcher.score(field(title), artistField(artist, artistRaw));
 }
 
 export function songMatchScore(query: string, title: string, artist: string = ''): number {
