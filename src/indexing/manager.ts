@@ -398,7 +398,7 @@ const pinyinCache = new Map<string, string>();
 interface QueryTokens {
   tokens: string[];
   pys: string[];
-  voiceScore?: (title: string, artist: string) => number;
+  voiceScore?: (title: string, artist: string, artistRaw?: string) => number;
 }
 
 function yieldToRuntime(): Promise<void> {
@@ -534,8 +534,9 @@ function scoreSongTokens(
   q: QueryTokens,
   titleLower: string, artistLower: string, albumLower: string,
   titlePy: string, artistPy: string, albumPy: string,
+  artistRaw = artistLower,
 ): number {
-  if (q.voiceScore) return q.voiceScore(titleLower, artistLower);
+  if (q.voiceScore) return q.voiceScore(titleLower, artistLower, artistRaw);
   const { tokens, pys } = q;
   if (tokens.length === 0) return 0;
   if (!isCJKDirectMatch(tokens, titleLower, artistLower)) return 0;
@@ -1016,6 +1017,7 @@ export class IndexingManager {
         q,
         song.titleLower, song.artistLower, song.albumLower,
         song.titlePinyin, song.artistPinyin, song.albumPinyin,
+        song.artist,
       );
       if (score > 0 && score >= (threshold ?? 0)) {
         scored.push({ item: song, score });
@@ -1285,7 +1287,7 @@ export class IndexingManager {
         const artist = normalizeForMatch(song.artist);
         const score = title === match.entry.track.titleLower && artist === match.entry.track.artistLower
           ? match.score
-          : prepareVoiceQuery(songName).score(prepareVoiceField(title), prepareVoiceField(artist), threshold);
+          : prepareVoiceQuery(songName).score(prepareVoiceField(title), prepareVoiceField(artist, [song.artist]), threshold);
         if (score > 0 && score >= threshold) return { source: 'remote_song', song, matchScore: score };
       }
     }
@@ -1300,7 +1302,7 @@ export class IndexingManager {
       for (const song of songs) {
         if (!song.url) continue;
         const title = prepareVoiceField(normalizeForMatch(song.title));
-        const artist = prepareVoiceField(normalizeForMatch(song.artist));
+        const artist = prepareVoiceField(normalizeForMatch(song.artist), [song.artist]);
         const score = query.score(title, artist, Math.max(threshold, best?.matchScore ?? 0));
         if (score <= 0 || score < threshold || (best && score <= best.matchScore)) continue;
         const position = this.preferredVoicePosition(this.voicePlaylists.forSong(song.id));
@@ -1372,6 +1374,7 @@ export class IndexingManager {
           q,
           s.titleLower, s.artistLower, s.albumLower,
           s.titlePinyin, s.artistPinyin, s.albumPinyin,
+          s.artist,
         );
         if (score > 0 && score >= MIN_MATCH_SCORE && score > bestDirectScore) {
           bestDirectScore = score;
@@ -1398,10 +1401,12 @@ export class IndexingManager {
         if (i > 0) {
           const bestScore = scoreSongTokens(q,
             matchedSongs[0].titleLower, matchedSongs[0].artistLower, matchedSongs[0].albumLower,
-            matchedSongs[0].titlePinyin, matchedSongs[0].artistPinyin, matchedSongs[0].albumPinyin);
+            matchedSongs[0].titlePinyin, matchedSongs[0].artistPinyin, matchedSongs[0].albumPinyin,
+            matchedSongs[0].artist);
           const thisScore = scoreSongTokens(q,
             matchedSongs[i].titleLower, matchedSongs[i].artistLower, matchedSongs[i].albumLower,
-            matchedSongs[i].titlePinyin, matchedSongs[i].artistPinyin, matchedSongs[i].albumPinyin);
+            matchedSongs[i].titlePinyin, matchedSongs[i].artistPinyin, matchedSongs[i].albumPinyin,
+            matchedSongs[i].artist);
           if (bestScore > thisScore + 5) {
             songloft.log.warn(
               `[IndexingManager] findSongByName: 最佳全局匹配 "${matchedSongs[0].title}" (score=${bestScore.toFixed(1)}) 不在歌单，` +
@@ -1421,6 +1426,7 @@ export class IndexingManager {
         q,
         bestGlobal.titleLower, bestGlobal.artistLower, bestGlobal.albumLower,
         bestGlobal.titlePinyin, bestGlobal.artistPinyin, bestGlobal.albumPinyin,
+        bestGlobal.artist,
       );
       if (bestGlobalScore > 0 && bestGlobalScore >= MIN_MATCH_SCORE) {
         // 两种情形要分清：缓存覆盖不全时我们其实**不知道**这首歌在不在歌单里，
