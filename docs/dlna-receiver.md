@@ -28,4 +28,13 @@
 
 `GET/PUT /api/v1/jsplugin/miot/receiver/config` 是需要 JWT 的管理端点，返回强类型配置及运行状态。配置字段为 `enabled`（总开关）、`enabled_ids`（已选择目标的 `id` 数组，默认空）、`name`（名称前缀）、`base_url` 和 `allowed_subnets`（自定义 IPv4 CIDR 字符串数组，默认空）。PUT 省略 `allowed_subnets` 时保留当前值，传空数组清空。保存时应保留 GET 返回的隐藏成员 ID，避免丢失退组后的选择；未知目标 ID 返回 400。返回的 `receivers` 数组包含每台接收器的 `id`、`account_id`、`device_id`、`name`、`group_id`（独立音箱为空）、`members`、`enabled`（目标开关）、`available`（配置条件是否满足）、`running`、`state`、`error` 及媒体状态；音箱目标来自已管理设备，不再通过单个 `account_id/device_id` 选择。不可用分组仍在 `receivers` 中，以 `available=false` 和 `error` 说明原因，并保留开关选择。每台接收器统一使用 `/dlna/<id>/*` 协议路径。`/api/v1/jsplugin/miot/dlna/<id>/*` 是免 JWT 的局域网协议端点，校验宿主传入的 TCP 对端地址；不应通过公网反代公开这些路径。事件回调仅允许 HTTP IPv4 地址，且 IP 必须等于订阅请求的 TCP 对端，不跟随回调重定向。
 
+## 从外部音频桥投放实时 MP3
+
+当手机应用没有 DLNA 入口时，可以由独立的音频桥接收手机音频，再作为 DLNA 发送端控制本插件。例如，手机通过小米妙播连接音频桥，音频桥把收到的音频转换为实时 MP3。手机连接的是音频桥广播的设备，智能音箱插件只处理 DLNA 请求。安装本插件本身不会增加妙播入口。
+
+1. 在音频桥上通过 SSDP 发现目标，读取 `LOCATION` 指向的设备描述，并按其中的 `controlURL` 定位服务。保留部署子路径，不要固定端口。已能访问管理接口的客户端也可从上文的 `receivers` 中筛选已启用、可用且正在运行的目标。不要把管理端 JWT 放进音频地址。
+2. 准备一个音箱能直接访问的局域网 HTTP 地址，例如每次投放独立生成的 `/live/<随机标识>.mp3`，响应类型用 `audio/mpeg`。等首批 MP3 数据可读后，再调用 AVTransport 的 `SetAVTransportURI` 和 `Play`。控制请求成功后，仍需确认音箱向音频桥发起了 GET 请求。部分固件可能无法播放长度未知的流。
+3. 手机查询初始音量时可调用 RenderingControl 的 `GetVolume`。收到调节指令后再调用 `SetVolume`，使用 `InstanceID=0`、`Channel=Master` 和 0 到 100 的整数音量。不要在建立连接时把发送端预设音量写入音箱。
+4. 断开时取消待发的音量指令并释放流。发出音量或停止指令前，可用 `GetMediaInfo` 核对 `CurrentURI` 是否仍为本次流地址。如果查询失败或地址不符，跳过操作。地址检查与控制是两个请求，无法保证期间没有其他发送端接管。
+
 验证命令：后端 `npx tsc --noEmit`、`node --test tests/dlna_receiver.test.mjs tests/player_failures.test.mjs tests/player_transition.test.mjs`；前端 `npm run typecheck`、`npm test`、`npm run build`。真实发送端和音箱的网络可达性、固件暂停行为仍需实机验证。
