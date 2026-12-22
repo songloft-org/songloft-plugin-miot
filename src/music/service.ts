@@ -2253,6 +2253,12 @@ export class MusicCommandService {
   private async executeNext(accountId: string, deviceId: string): Promise<void> {
     this.cancelPendingResume(accountId, deviceId);
     const pm = await this.playlistManagerMap.getOrCreate(accountId, deviceId);
+    // 设备回拨检测到「下一首」时已经推进过一次；迟到的云端口令不能再跳一首。
+    // 只在刚自动推进过的短窗口内消费，且只消费一次。
+    if (pm.consumeVoiceRestartAdvance?.()) {
+      songloft.log.info('[MusicCommandService] Next song already applied by device restart detection, skipping late command');
+      return;
+    }
     pm.setAnnounceOnSongChange(true);
     const ok = await pm.next();
     if (ok) {

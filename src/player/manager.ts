@@ -13,6 +13,17 @@ import { isDebugLog } from '../utils/debug';
 import { ALL_SONGS_PLAYLIST_NAME, isAllSongsPlaylist, loadAllSongs } from './library_playlist';
 import type { PlayState, PlayMode, PlayerStatus, DeviceTargetRef, DeviceGroup } from '../types';
 
+/**
+ * 播放历史上下文（宿主按 (context_type, context_key) 落库）。
+ * - playlist：真歌单，key 是宿主歌单 id
+ * - artist：歌手口令队列，key 是名录命中的规范署名（未命中回退口令原文）
+ * - undefined：「全部歌曲」虚拟歌单 / 无上下文场景，只发事件不落库
+ */
+type PlayHistoryContext = { type: 'playlist' | 'artist'; key: string } | undefined;
+
+/** 宿主不支持 /played 时只探测一次，之后整进程不再发请求。 */
+let playHistoryUnsupported = false;
+
 /** 分配临时歌单唯一负数 ID（每个设备/歌手各一个，互不冲突） */
 let nextTempPlaylistId = -1;
 function allocTempPlaylistId(): number {
@@ -119,6 +130,22 @@ let nextPlaySession = 0;
 const LOOP_DETECT_MIN_ADVANCE_SEC = 10;
 /** position 落到该值以下视为回零（音箱从头重拉同一 URL） */
 const LOOP_DETECT_RESET_THRESHOLD_SEC = 3;
+
+/**
+ * 语音控制造成的「同流回拨」判据。
+ *
+ * 用户说「下一首」后，音箱可能先把当前 URL 从头重拉一遍，而云端对话记录要十几秒后才可见。
+ * 若把回拨后的 7~10 秒当成正常进度，定时器会被推后，用户先听到整首重播，再等口令姗姗来迟。
+ * 这里在「本地已播较久 + 设备回到本次流的开头附近 + 流身份仍是本插件」时直接推进下一首。
+ */
+/** 本地至少播了这么久才认回拨是重播，避免把起播缓冲误判成下一首。 */
+const RESTART_ADVANCE_MIN_LOCAL_SEC = 25;
+/** 设备位置距本次流起点的容差；seek 流用 streamSeekOffsetSec 作基准。 */
+const RESTART_ADVANCE_WINDOW_SEC = 12;
+/** 本地位置与设备回拨位置至少差这么多，才算明显回拨。 */
+const RESTART_ADVANCE_MIN_GAP_SEC = 20;
+/** 自动推进后，消费迟到的「下一首」口令的有效期。 */
+const RESTART_ADVANCE_CONSUME_MS = 30000;
 
 /**
  * duration>0 正常路径的「尾部设备进度校验」参数（songloft-org/songloft#481）。
@@ -399,6 +426,11 @@ export class PlaylistManager {
   private stopPollResumePosition: number | null = null;
   private stopPollFirstStopAtMs: number = 0;
   private playbackConfirmed: boolean = false;
+  /** 当前播放会话的历史上下文；由 play()/playWithSongs() 赋值，切歌时随 playbackConfirmed 一起重置。 */
+  private playHistoryContext: PlayHistoryContext = undefined;
+  /** 本次起播已上报的歌曲 id（0=未报）。playCurrentInternal 每次起播重置，
+   *  不用 playStartTimeMs 做键：landing 假失败确认发生在锚点赋值之前，且暂停续播不应重复计数。 */
+  private reportedSongId: number = 0;
   private streamStartedAtMs: number = 0;
   private hourlyResumeTask: HourlyResumeTask | null = null;
   private hourlyResumeTimer: any = null;
@@ -450,6 +482,11 @@ export class PlaylistManager {
   private pendingNextIndex: number = -1;
   private voiceSuspendedPosition = 0;
   private voiceSuspendedAt: number = 0; // suspendForVoiceInteraction 首次调用时间戳
+  // 设备回拨触发自动下一首后，迟到的云端「下一首」口令要被吃掉，否则会连跳两首。
+  private voiceRestartAdvanceAt = 0;
+  private voiceRestartAdvancePending = false;
+  /** 自动切歌进行中：currentIndex 已换歌但起播锚点还是上一首，不能被回拨检测误伤。 */
+  private advanceInProgress = false;
   private tempPlaylistName: string = ''; // 临时歌单名称（如"歌手: 周杰伦"），playlistId < 0 时有效
   private readonly tempId: number; // 该 manager 的固定临时歌单 ID（构造时分配，生命周期内复用）
   private tempArtistQuery: string = ''; // 临时歌手歌单的原始搜索词，用于持久化和恢复
@@ -622,6 +659,11 @@ export class PlaylistManager {
     this.songs = songs;
     this.totalSongs = songs.length;
     this.playlistId = playlistId;
+    // 真歌单按宿主歌单 id 落库；「全部歌曲」是插件内部虚拟 id，宿主没有对应上下文，
+    // 只带 type=play 发事件让宿主广播，不写历史（避免谁也不查的孤儿数据）。
+    this.playHistoryContext = isAllSongsPlaylist(playlistId)
+      ? undefined
+      : { type: 'playlist', key: String(playlistId) };
     this.tempPlaylistName = '';
     this.tempArtistQuery = '';
     this.pendingTempArtist = '';
@@ -657,7 +699,7 @@ export class PlaylistManager {
    * 用于"播放歌手XX的歌"等场景，将跨歌单收集的歌曲作为虚拟播放列表。
    * @param artistQuery - 歌手搜索词，用于重启后恢复
    */
-  async playWithSongs(songs: Song[], startIndex: number, mode: PlayMode, label?: string, artistQuery?: string, isCurrent?: () => boolean, exactArtist?: boolean): Promise<boolean> {
+  async playWithSongs(songs: Song[], startIndex: number, mode: PlayMode, label?: string, artistQuery?: string, isCurrent?: () => boolean, exactArtist?: boolean, artistCredit?: string): Promise<boolean> {
     if (isCurrent?.() === false) return false;
     this.endExternalPlayback();
     this.stopCheckTimer();
@@ -674,6 +716,12 @@ export class PlaylistManager {
     this.songs = songs;
     this.totalSongs = songs.length;
     this.playlistId = this.tempId;
+    // 歌手口令按搜索词作 context_key；调用方给了更规范的署名则优先用它。
+    // 没有搜索词（普通临时列表）就不落库，避免写进谁也不查的孤儿历史。
+    const credit = artistCredit || artistQuery;
+    this.playHistoryContext = credit
+      ? { type: 'artist', key: credit }
+      : undefined;
     this.tempPlaylistName = label || '';
     this.tempArtistQuery = artistQuery !== undefined ? artistQuery : this.tempArtistQuery;
     // 页面在同一临时列表里选曲时不传 artistQuery，保留队列来源与初始顺序。
@@ -1142,11 +1190,58 @@ export class PlaylistManager {
     }
 
     // 播放一段时间后设备又回到开头，通常表示音箱在重拉同一首，不应用它重置自动切歌。
-    if (elapsedSec > 15 && devicePositionSec < 3) {
+    // 采样可能在回拨后已经走了几秒，不能只认 <3s；凡明显落后且落在流开头窗口内都拒绝。
+    if (elapsedSec > 15 && devicePositionSec <= this.streamSeekOffsetSec + RESTART_ADVANCE_WINDOW_SEC * this.playbackSpeed) {
       return false;
     }
 
     return true;
+  }
+
+  /**
+   * 设备是否把本插件正在推的同一条流从头重拉了。
+   *
+   * @param devicePositionSec 曲内绝对位置（seek/倍速已在调用方换算好）
+   */
+  isDeviceRestartedStream(devicePositionSec: number): boolean {
+    const song = this.getCurrentSong();
+    if (this.state !== 'playing' || !song || song.duration <= 0 || this.playStartTimeMs <= 0) return false;
+    if (this.isVoiceSuspended() || this.hourlyResumeTask?.waiting || this.externalPlayback) return false;
+    if (!Number.isFinite(devicePositionSec) || devicePositionSec < 0) return false;
+
+    const localPosition = this.getPosition();
+    const window = RESTART_ADVANCE_WINDOW_SEC * this.playbackSpeed;
+    return localPosition >= RESTART_ADVANCE_MIN_LOCAL_SEC &&
+      devicePositionSec <= this.streamSeekOffsetSec + window &&
+      localPosition - devicePositionSec >= RESTART_ADVANCE_MIN_GAP_SEC;
+  }
+
+  /** 自动切歌是否正在进行；设备状态同步在切歌完成前不能做任何进度校准或回拨推进。 */
+  isAdvancingToNext(): boolean {
+    return this.advanceInProgress;
+  }
+
+  /**
+   * 把设备重拉当前流当成「下一首」处理，避免用户先听整首重播。
+   * @returns 是否真的触发了自动推进；调用方据此跳过本次定时器校准。
+   */
+  handleDeviceRestartAsNext(devicePositionSec: number): boolean {
+    if (this.advanceInProgress || !this.isDeviceRestartedStream(devicePositionSec) || this.voiceRestartAdvancePending) return false;
+    this.voiceRestartAdvancePending = true;
+    this.voiceRestartAdvanceAt = Date.now();
+    songloft.log.info(`[PlaylistManager] Device replayed our stream from start (device=${devicePositionSec.toFixed(1)}s local=${this.getPosition().toFixed(1)}s), advancing to next`);
+    void this.onSongFinished(true).finally(() => {
+      this.voiceRestartAdvancePending = false;
+    });
+    return true;
+  }
+
+  /** 迟到的云端「下一首」口令只消费一次；非下一首命令不要调用。 */
+  consumeVoiceRestartAdvance(): boolean {
+    if (this.voiceRestartAdvanceAt <= 0) return false;
+    const recent = Date.now() - this.voiceRestartAdvanceAt <= RESTART_ADVANCE_CONSUME_MS;
+    this.voiceRestartAdvanceAt = 0;
+    return recent;
   }
 
   /**
@@ -1489,8 +1584,46 @@ export class PlaylistManager {
     this.prefetchRequests.delete(songId);
   }
 
+  /**
+   * 确认当前曲目真的在设备发声。四处确认点（假失败核实、landing verify、外停轮询、重载接管）
+   * 都经这里，保证「首次确认」只上一次报。重复调用不影响状态机，只会被去重挡掉。
+   */
+  private markPlaybackConfirmed(songId?: number): void {
+    const song = this.getCurrentSong();
+    if (songId !== undefined && song?.id !== songId) return;
+    const wasConfirmed = this.playbackConfirmed;
+    if (!wasConfirmed) this.playbackConfirmed = true;
+    this.reportSongPlayedOnce(song);
+  }
+
+  /**
+   * 上报一次「本插件确认播放」事件。仅 type=play 且 context_type/context_key 同时非空才落库；
+   * 缺上下文时仍发请求，让宿主广播事件给订阅 onPlayEvent 的插件（虚拟歌单即此形态）。
+   * id<=0（单曲点播/在线临时队列）整条跳过，宿主会 404。
+   * 全程 fire-and-forget + 3s 超时，失败只记日志，不影响投递与后续切歌。
+   */
+  private reportSongPlayedOnce(song: Song | null): void {
+    if (!song || song.id <= 0 || playHistoryUnsupported) return;
+    if (this.reportedSongId === song.id) return;
+    const context = this.playHistoryContext;
+    let path = `/api/v1/songs/${song.id}/played?source=miot&type=play`;
+    if (context) {
+      path += `&context_type=${encodeURIComponent(context.type)}&context_key=${encodeURIComponent(context.key)}`;
+    }
+    this.reportedSongId = song.id;
+    void callHostAPI('POST', path, undefined, { timeoutMs: 3000 }).catch(e => {
+      const message = String(e);
+      if (message.includes('404') || message.includes('405')) {
+        playHistoryUnsupported = true;
+        songloft.log.info('[PlaylistManager] play-history endpoint unsupported (404/405), disabling further reports');
+      } else {
+        songloft.log.info('[PlaylistManager] songPlayed(play) notify failed: ' + message);
+      }
+    });
+  }
+
   private confirmSongPlayback(songId: number): void {
-    if (this.getCurrentSong()?.id === songId) this.playbackConfirmed = true;
+    this.markPlaybackConfirmed(songId);
     this.clearSongFailure(songId);
     this.landingFailedSongs.clear();
   }
@@ -1716,6 +1849,8 @@ export class PlaylistManager {
     this.currentIndex = Math.max(0, songs.findIndex(song => song.id === songId));
     this.playMode = normalizePlayMode(playMode);
     this.playlistId = this.tempId;
+    // 重启恢复的歌手队列沿用持久化下来的署名（已是最接近规范署名的可用值）做历史上下文。
+    this.playHistoryContext = { type: 'artist', key: artistName };
     this.tempPlaylistName = '歌手: ' + artistName;
     this.tempArtistQuery = artistName;
     this.tempArtistExact = exactArtist;
@@ -1886,6 +2021,7 @@ export class PlaylistManager {
     this.resetStreamEvidence();
     this.confirmedTailStream = null;
     this.playbackConfirmed = false;
+    this.reportedSongId = 0;
     this.streamStartedAtMs = 0;
     // 恢复任务的回调只负责任务身份；本地版本负责捕获同曲重播、暂停等操作。
     const generationAtPlay = this.checkTimerGeneration;
@@ -3305,7 +3441,7 @@ export class PlaylistManager {
             this.stopPollMaxPosition = Math.max(this.stopPollMaxPosition, position);
           }
           if (status === 1 && stream !== 'foreign') {
-            this.playbackConfirmed = true;
+            this.markPlaybackConfirmed();
             this.stopPollMisses = 0;
             this.stopPollLastPosition = -1;
             this.stopPollResumePosition = null;
@@ -3315,7 +3451,7 @@ export class PlaylistManager {
             this.stopPollLastPosition = hasPosition && stream !== 'foreign' ? position : -1;
             if (advanced) {
               songloft.log.info(`[PlaylistManager] External stop ignored: status=${status} but position advanced to ${position}s, device still playing`);
-              this.playbackConfirmed = true;
+              this.markPlaybackConfirmed();
               this.stopPollMisses = 0;
               this.stopPollResumePosition = null;
             } else {
@@ -3727,8 +3863,13 @@ export class PlaylistManager {
    * 切到下一首并播放（自动续播核心）。playCurrent 会把新歌下发给全部目标设备。
    */
   private async advanceToNext({ deviceReplaying = false, afterLandingFailure = false } = {}): Promise<void> {
-    if (this.externalPlayback) return;
-    return this.trackPlayback(() => this.advanceToNextInternal(deviceReplaying, afterLandingFailure));
+    if (this.externalPlayback || this.advanceInProgress) return;
+    this.advanceInProgress = true;
+    try {
+      await this.trackPlayback(() => this.advanceToNextInternal(deviceReplaying, afterLandingFailure));
+    } finally {
+      this.advanceInProgress = false;
+    }
   }
 
   /** 收尾可向设备下发停止。新播放会作废尚未下发的停止和旧状态写入。 */
@@ -4071,7 +4212,7 @@ export class PlaylistManager {
     }
 
     if (deviceState.status === 1 && this.matchDeviceStream(deviceState) !== 'foreign') {
-      this.playbackConfirmed = true;
+      this.markPlaybackConfirmed();
       // 设备实测位置优先（它才知道缓冲耗了多久）；没上报就用外推值
       const devicePosition = deviceState.position > 0
         ? deviceState.position * this.playbackSpeed + this.streamSeekOffsetSec

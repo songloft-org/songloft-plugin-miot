@@ -97,6 +97,9 @@ async function withStatus(run) {
     isHourlyResumePending: () => false,
     matchDeviceStream: () => 'ours',
     canCalibrateAutoNextTimer: () => true,
+    isAdvancingToNext: () => false,
+    handleDeviceRestartAsNext: () => false,
+    consumeVoiceRestartAdvance: () => false,
     resetAutoNextTimer: position => { resets.push(position); },
   };
   let calls = 0;
@@ -196,6 +199,44 @@ test('playing foreign media cannot calibrate the current song timer', async () =
   await withStatus(async h => {
     h.manager.matchDeviceStream = () => 'foreign';
     await h.refresh();
+    assert.deepEqual(h.resets, []);
+  });
+});
+
+test('device replaying our stream advances to next instead of rewinding the timer', async () => {
+  await withStatus(async h => {
+    const handled = [];
+    h.manager.handleDeviceRestartAsNext = position => {
+      handled.push(position);
+      return true;
+    };
+    h.setSample({ status: 1, play_song_detail: { position: 7400, duration: 300000 } });
+    await h.refresh();
+    assert.deepEqual(handled, [7.4]);
+    assert.deepEqual(h.resets, []);
+  });
+});
+
+test('device replay detection is skipped for foreign media', async () => {
+  await withStatus(async h => {
+    let handled = 0;
+    h.manager.matchDeviceStream = () => 'foreign';
+    h.manager.handleDeviceRestartAsNext = () => { handled++; return true; };
+    h.setSample({ status: 1, play_song_detail: { position: 7400, duration: 300000 } });
+    await h.refresh();
+    assert.equal(handled, 0);
+    assert.deepEqual(h.resets, []);
+  });
+});
+
+test('状态同步在自动切歌期间既不回拨定时器也不重复推进', async () => {
+  await withStatus(async h => {
+    let handled = 0;
+    h.manager.isAdvancingToNext = () => true;
+    h.manager.handleDeviceRestartAsNext = () => { handled++; return true; };
+    h.setSample({ status: 1, play_song_detail: { position: 7400, duration: 300000 } });
+    await h.refresh();
+    assert.equal(handled, 0);
     assert.deepEqual(h.resets, []);
   });
 });
