@@ -12,6 +12,18 @@ import { GroupCoordinator } from '../group/coordinator';
 import type { ExternalSearchSource } from '../types';
 import type { PlaylistManager } from '../player/manager';
 
+/**
+ * 直链里的临时签名/鉴权参数名（小写）。命中即视为「签名链」：音箱端直连这些 CDN 常失败，
+ * 需服务端 /api/v1/proxy 代拉。覆盖常见音源签名参数，新增音源只需往这里加名字。
+ * 注意不放通用无意义参数（如 t/ts/_），避免误伤带普通时间戳的可直连裸链。
+ */
+const SIGNED_URL_PARAMS = new Set([
+  'vkey', 'guid', 'authkey', 'auth_key', 'token', 'accesstoken', 'access_token',
+  'sign', 'signature', 'secretkey', 'secret_key', 'uin',
+  'expires', 'expire', 'expiretime', 'expire_time', 'deadline',
+  'x-cos-security-token', 'x-amz-security-token', 'temp-token', 'tempkey',
+]);
+
 // 外部搜索 API 请求体
 interface SearchOneRequest {
   keyword: string;
@@ -158,29 +170,58 @@ export class OnlineSearcher {
   }
 
   /**
-   * 解析 no-import 直推 URL：可直接播的原样返回；不可播的构造 songloft 转码代理 URL
-   * （/api/v1/proxy/transcode，服务端 ffmpeg 实时转 mp3 流式返回，不入库不落盘）。
+   * 直链是否带临时签名/鉴权参数。签名 CDN 直链在插件侧能解析、但音箱端直连往往拉不到
+   * （实测 status=2/position=0，与格式/会员无关），需交给服务端代拉。
+   * 用「URL 含签名参数」而非音源别名做判据：同一音源不同 API 源返回的链形态不同（有的裸链可直连），
+   * 且签名与否才是决定音箱能否直连的本质。
+   */
+  private hasSignedQuery(rawUrl: string): boolean {
+    try {
+      const u = new URL(rawUrl);
+      for (const key of u.searchParams.keys()) {
+        if (SIGNED_URL_PARAMS.has(key.toLowerCase())) return true;
+      }
+    } catch {
+      // 解析不了的 URL 交给后续按格式判断，不在这里误判
+    }
+    return false;
+  }
+
+  /**
+   * 解析 no-import 直推 URL，分三种情况：
+   *   1. 格式不可播（webm/opus 等）→ /api/v1/proxy/transcode 服务端转码成 mp3；
+   *   2. 格式可播（mp3）但带签名参数 → /api/v1/proxy 服务端纯转发（绕开音箱直连 CDN 失败）；
+   *   3. 裸 mp3 无签名 → 原样直推。
    *
-   * access_token 必须是首个查询参数——部分音箱固件会把 URL 里的 & 替换为空格，
-   * 导致后续参数被合并进 token 值（见 url_builder.ts 同款处理）。URLSearchParams
-   * 按 set 顺序输出，故先 set access_token。url 值会被自动 percent-encode，
-   * youtube 直链里的 & 不会污染参数分隔。
+   * 用 server_host（音箱可达地址）而非 loopback 的 getHostAPIBaseUrl。access_token 必须是首个
+   * 查询参数——部分音箱固件会把 URL 里的 & 替换为空格，导致后续参数被合并进 token 值
+   * （见 url_builder.ts 同款处理）。URLSearchParams 按 set 顺序输出，故先 set access_token；
+   * url 值会被自动 percent-encode，签名直链里的 & 不会污染参数分隔。
    */
   private async resolveDirectPushUrl(directUrl: string, duration?: number): Promise<string> {
-    if (this.isSpeakerPlayableUrl(directUrl)) return directUrl;
+    const playable = this.isSpeakerPlayableUrl(directUrl);
+    const signed = this.hasSignedQuery(directUrl);
+    // 裸、可播、无签名：直推，不额外绕服务端
+    if (playable && !signed) return directUrl;
+
     const base = await getHostBaseUrl(); // 音箱可达地址（server_host），非 loopback 的 getHostAPIBaseUrl
     if (!base) {
-      // server_host 未配：无法构造转码 URL，回退原样（大概率播不出，但不构造坏 URL）
-      songloft.log.warn('[OnlineSearcher] server_host 未配置，无法走转码代理，原样直推（可能无法解码）');
+      // server_host 未配：无法构造代理 URL，回退原样（签名链大概率播不出，但不构造坏 URL）
+      songloft.log.warn('[OnlineSearcher] server_host 未配置，无法走服务端代理，原样直推（可能无法播放）');
       return directUrl;
     }
     const token = await songloft.plugin.getToken();
     const params = new URLSearchParams();
     params.set('access_token', token); // 必须第一
     params.set('url', directUrl);
-    params.set('format', 'mp3');
-    if (duration && duration > 0) params.set('duration', String(duration));
-    return `${base}/api/v1/proxy/transcode?${params.toString()}`;
+    if (!playable) {
+      // 格式不可解码：ffmpeg 实时转码（不入库不落盘）
+      params.set('format', 'mp3');
+      if (duration && duration > 0) params.set('duration', String(duration));
+      return `${base}/api/v1/proxy/transcode?${params.toString()}`;
+    }
+    // 格式可播但带签名：服务端纯转发代拉（保 mp3 原样，不转码）
+    return `${base}/api/v1/proxy?${params.toString()}`;
   }
 
   /**
