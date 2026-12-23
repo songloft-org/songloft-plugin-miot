@@ -9,7 +9,7 @@
   "icon": "icon.svg",
   "entryPath": "miot",
   "main": "main.js",
-  "minHostVersion": "2.9.5",
+  "minHostVersion": "2.13.14",
   "renderEngine": "lynx",
   "permissions": [
     "storage",
