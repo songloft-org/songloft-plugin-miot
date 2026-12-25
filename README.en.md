@@ -2,6 +2,8 @@
 
 A Songloft plugin for sending music to smart speakers through MIoT. [中文](README.md).
 
+[Xiaomi MiPlay](docs/en/miplay.md) is available under Settings → Devices. An optional Linux receiver lets you cast to managed speakers or groups with DLNA disabled.
+
 “MIoT”, “MiHome” and other protocol/product names belong to their respective trademark owners. Names are used only for interoperability and identification; this plugin has no affiliation, authorization or endorsement from those owners.
 
 ## Development

@@ -440,7 +440,7 @@ const categories = {
             await page.screenshot({
               path: `${output}/${width}-${theme}-dlna.png`,
             });
-            assert.equal(rows.length, 2);
+            assert.equal(rows.length, 3); // name, base URL and allowed IPv4 subnets
             assert.ok(
               rows.every((r) => r.input >= r.row - 40),
               "DLNA text fields are squeezed: " + JSON.stringify(rows),
@@ -471,7 +471,31 @@ const categories = {
                   .bottom
               );
             });
-            fieldLayout = { dlna: rows, serverAddressGap: gap };
+            await page.waitForFunction(() => {
+              const root = document.getElementById("plugin-view").shadowRoot;
+              const section = [...root.querySelectorAll(".sl-disclosure")].find(
+                (el) => el.querySelector(".section-title")?.textContent === "小米妙播",
+              );
+              return section?.textContent.includes("接收状态");
+            });
+            const miplay = await page.evaluate(() => {
+              const root = document.getElementById("plugin-view").shadowRoot;
+              const section = [...root.querySelectorAll(".sl-disclosure")].find(
+                (el) => el.querySelector(".section-title")?.textContent === "小米妙播",
+              );
+              return {
+                inputs: section.querySelectorAll(".sl-input").length,
+                select: section.querySelectorAll(".sl-select").length,
+                install: section.textContent.includes("下载接收程序"),
+              };
+            });
+            assert.deepEqual(
+              miplay,
+              miplay.install
+                ? { inputs: 0, select: 0, install: true }
+                : { inputs: 3, select: 1, install: false },
+            );
+            fieldLayout = { dlna: rows, miplay, serverAddressGap: gap };
             await page.screenshot({
               path: `${output}/${width}-${theme}-server.png`,
             });
