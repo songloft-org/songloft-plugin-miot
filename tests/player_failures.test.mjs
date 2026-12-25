@@ -2097,6 +2097,28 @@ test('DLNA ownership blocks timer/status-based playlist recovery until an explic
   });
 });
 
+test('switching between DLNA and MiPlay revokes the previous owner and drains its pending command', async () => {
+  await withClock(async () => {
+    const { manager } = player();
+    const pending = deferred();
+    const releases = [];
+    await manager.beginExternalPlayback(changed => { releases.push(['DLNA', changed]); });
+    const previous = manager.runExternalPlayback(() => pending.promise);
+    let acquired = false;
+    const next = manager.beginExternalPlayback(changed => { releases.push(['MiPlay', changed]); })
+      .then(ok => { acquired = ok; });
+    await flush();
+    assert.deepEqual(releases, [['DLNA', false]]);
+    assert.equal(acquired, false);
+    pending.resolve(true);
+    await Promise.all([previous, next]);
+    assert.equal(acquired, true);
+    manager.endExternalPlayback();
+    assert.deepEqual(releases, [['DLNA', false], ['MiPlay', false]]);
+    manager.cleanup();
+  });
+});
+
 test('DLNA acquisition drains an already in-flight playlist push before handing over', async () => {
   await withClock(async h => {
     const pending = deferred();

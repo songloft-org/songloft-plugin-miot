@@ -10,6 +10,11 @@
 
 ## 条目
 
+### 妙播接管与流式响应要在真实宿主上验证
+
+- [songloft-org/songloft-plugin-miot#173](https://github.com/songloft-org/songloft-plugin-miot/issues/173) 引入第二个投放源。基线 `56cd487` 直接替换释放回调，旧源仍可向音箱发指令。`3080c6f` 先撤销旧源，再等待在途控制结束。用 `player_failures` 验证交接，音量与停止指令要匹配当前会话。Seen 1× (2026-12-25)。
+- 在 songloft-org/songloft `856f258` 上，创建响应后立即返回可能早于异步打开，真实拉流曾返回 HTTP 503。`3080c6f` 只等响应头确认，随即返回句柄，音频写入独立进行。用 `miplay_stream` 覆盖打开时来包和慢读，联调用 8 个 HTTP 读者比对相同的可解码 MP3。拉流成功不能证明实体音箱发声。
+
 ### 冷启动索引重试要覆盖定时播放
 
 - [songloft-org/songloft#644](https://github.com/songloft-org/songloft/issues/644) 的日志记录了 `索引刷新失败: interrupted`。插件基线 `0c2abfd` 的启动刷新只尝试一次，定时播放在索引尚未就绪时立即失败。索引通过宿主的歌曲和歌单桥接读取。音箱账号令牌刷新是独立流程，日志的时间重合无法证实两者有因果关系。

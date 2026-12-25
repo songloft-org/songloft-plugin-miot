@@ -11,4 +11,6 @@ dist/
 static/*
 !static/icon.svg
 !static/material-icons.LICENSE
+!static/noble-ciphers.LICENSE
+!static/noble-hashes.LICENSE
 pnpm-lock.yaml
