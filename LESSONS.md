@@ -10,6 +10,11 @@
 
 ## 条目
 
+### 切换投放源时先撤销旧会话
+
+- [songloft-org/songloft-plugin-miot#173](https://github.com/songloft-org/songloft-plugin-miot/issues/173) 引入第二个投放入口。基线 `56cd487` 的 `beginExternalPlayback` 会直接覆盖释放回调，旧源仍能向同一音箱发指令。新增的 `player_failures` 交接测试在基线失败。`4dc8d6e` 先撤销旧源，再等待在途指令结束。妙播的音量和停止事件还必须匹配当前直播标识。Seen 1× (2026-12-25)。
+- 验证接收端时要同时检查首次广播和对查询的应答。隔离网络没有默认路由时，接收端曾能答复查询却没有主动广播。接收程序 `SenyFish/miplay-receiver@661b218` 指定组播网卡并确认首次发送后才报告就绪。Songloft `0b30a75` 在 AMD64 与 ARMv7、ARM64 全系统虚拟机上通过广播、启停及重启恢复测试。静音转码与 HTTP 拉流不能证明实体音箱发声。
+
 ### 冷启动索引重试要覆盖定时播放
 
 - [songloft-org/songloft#644](https://github.com/songloft-org/songloft/issues/644) 的日志记录了 `索引刷新失败: interrupted`。插件基线 `0c2abfd` 的启动刷新只尝试一次，定时播放在索引尚未就绪时立即失败。索引通过宿主的歌曲和歌单桥接读取。音箱账号令牌刷新是独立流程，日志的时间重合无法证实两者有因果关系。

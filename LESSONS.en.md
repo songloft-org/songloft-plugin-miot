@@ -10,6 +10,11 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Revoke the previous cast before switching sources
+
+- [songloft-org/songloft-plugin-miot#173](https://github.com/songloft-org/songloft-plugin-miot/issues/173) introduced a second casting source. On baseline `56cd487`, `beginExternalPlayback` replaced the release callback while the old source could still send commands to the same speaker. The new handoff test in `player_failures` failed on that baseline. In `4dc8d6e`, revoke the old owner and drain in-flight commands before handing over control. MiPlay volume and stop events must also match the current stream ID. Seen 1× (2026-12-25).
+- Check unsolicited mDNS announcements as well as query responses. Without a default route, the isolated receiver could answer a query but failed to advertise. Receiver `SenyFish/miplay-receiver@661b218` selects the multicast interface and confirms the first send before reporting readiness. Songloft `0b30a75` passed advertising, start, stop and restart tests on AMD64 and full-system ARMv7 and ARM64 virtual machines. Silent transcoding and an HTTP reader cannot verify audible speaker output.
+
 ### Cover scheduled playback when testing startup index retries
 
 - The log attached to [songloft-org/songloft#644](https://github.com/songloft-org/songloft/issues/644) recorded an `interrupted` index refresh. On plugin baseline `0c2abfd`, startup attempted one refresh, and scheduled playback failed immediately while the index was unavailable. The index reads songs and playlists through the host bridge. Speaker account token refresh is a separate flow, and the timing in the log does not establish a causal link.
