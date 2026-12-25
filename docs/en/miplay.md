@@ -29,7 +29,13 @@ The plugin leaves the router configuration unchanged. Use the same TCP port on b
 | Waiting for speakers | The play command was accepted. Check that the speakers can reach the HTTP port and base path at the configured address or the default server address. The environment check cannot test reachability from the speakers. |
 | Speakers streaming | The count measures HTTP GET readers. It does not establish that sound is audible. |
 
-The initial volume comes from the primary speaker. Volume changes from the phone apply to all members, including zero. Starting a playlist or another cast revokes the old session’s control. Removing a managed device or replacing group members disables the receiver until the target is confirmed again. Renaming a group keeps the receiver running.
+Starting a playlist or another cast revokes the old session’s control. Removing a managed device or replacing group members disables the receiver until the target is confirmed again. Renaming a group keeps the receiver running.
+
+## Volume and the phone’s hardware keys
+
+The initial volume comes from the primary speaker. Volume changes from the phone apply to all members, including zero. Once all members confirm the change, the receiver sends the new level to the phone. The MiPlay panel uses that level for the next key press.
+
+If the keys adjust the speakers in the MiPlay panel but change the phone’s volume on the home screen, check for audio playing in other apps. Some HyperOS versions route the keys back to the phone when another audio source is active. Pause the other sources, keep the casting app playing and try the keys again. The receiver can only act on MiPlay commands sent by the phone.
 
 ## Migrating from the previous test plugin
 

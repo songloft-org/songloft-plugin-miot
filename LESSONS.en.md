@@ -10,6 +10,11 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Verify both the phone’s MiPlay commands and the receiver’s volume notifications
+
+- Follow-up to [songloft-org/songloft-plugin-miot#173](https://github.com/songloft-org/songloft-plugin-miot/issues/173). On baseline `e94ce2e`, the Redmi K70 Pro panel cached 5%. Repeated presses requested 11% for volume up and 0% for volume down. `SET_VOLUME_ACK` confirms receipt. In `ac1de90`, the receiver sends a type-7 `volume` field in `NOTIFY` once every member confirms the current session’s latest request. Seen 1× (2026-12-26).
+- The `miplay_receiver` and `miplay_protocol` suites cover delayed confirmation, superseded requests, partial group failure and both authentication modes. With HyperOS 3.0.302.0, ARMv7 host `8d34b7f` and a XiaoAI Speaker Play, two presses down and two up in the panel changed the cached 32% to 26%, 20%, 26% and 32%. The speaker reported 32% at the end. Outside the panel, check whether the phone sends `SET_VOLUME`. Other local audio can route the keys back to the phone.
+
 ### Exercise MiPlay handoff and streaming responses on a real host
 
 - [songloft-org/songloft-plugin-miot#173](https://github.com/songloft-org/songloft-plugin-miot/issues/173) introduced a second casting source. Baseline `56cd487` replaced the release callback while the old source could still issue commands. `3080c6f` revokes the old owner and drains in-flight operations before handoff. Check the transition in `player_failures` and match volume and stop commands to the current stream. Seen 1× (2026-12-25).
