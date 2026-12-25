@@ -20,7 +20,7 @@ export class Encoder {
     private fail: (error: unknown) => void,
   ) {}
 
-  async write(data: Uint8Array) {
+  async write(data: string) {
     if (this.closing) return;
     if (!this.start) {
       this.start = openEncoder().then(stream => {
@@ -30,7 +30,7 @@ export class Encoder {
       });
     }
     const stream = await this.start;
-    if (!this.closing) await stream.write(data);
+    if (!this.closing) await stream.write(data, { base64: true });
   }
 
   private async read(stream: Transcode) {

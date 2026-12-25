@@ -2,7 +2,13 @@ import { concatBytes } from '@noble/ciphers/utils.js';
 
 export type Socket = Awaited<ReturnType<typeof songloft.net.tcpConnect>>;
 export type Listener = Awaited<ReturnType<typeof songloft.net.tcpListen>>;
-export interface ReceiverOptions { name: string; address: string; phone: string; controlPort?: number; }
+export interface ReceiverOptions {
+  name: string;
+  address: string;
+  controlPort?: number;
+  speakerAddress: string;
+  phone: string;
+}
 export const CONTROL_PORT = 8899;
 export const LIVE_PATH = '/miplay/live/';
 export const concat = concatBytes;
@@ -27,15 +33,31 @@ export function label(value: string) {
   return concat(Uint8Array.of(bytes.length), bytes);
 }
 
-// TCP callbacks are push-based. Keep one bounded input window per socket,
-// including bytes arriving while a command handler or pipe write is awaiting.
-export class Input {
+// Serialize reads while a previous command or pipe write is awaiting.
+// read() consumes a complete record synchronously or returns undefined.
+export class SerialInput {
+  private draining = false;
+
+  async drain(read: () => Promise<void> | undefined): Promise<void> {
+    if (this.draining) return;
+    this.draining = true;
+    try {
+      for (;;) {
+        const next = read();
+        if (!next) break;
+        await next;
+      }
+    } finally { this.draining = false; }
+  }
+}
+
+// TCP callbacks are push-based. Keep one bounded input window per socket.
+export class Input extends SerialInput {
   private buffer = new Uint8Array(0);
   private start = 0;
   private end = 0;
-  private draining = false;
 
-  constructor(private limit: number) {}
+  constructor(private limit: number) { super(); }
 
   get data(): Uint8Array { return this.buffer.subarray(this.start, this.end); }
 
@@ -63,19 +85,6 @@ export class Input {
     this.start += size;
     if (this.start === this.end) this.start = this.end = 0;
     return result;
-  }
-
-  // read() must consume the entire next record synchronously before awaiting.
-  async drain(read: () => Promise<void> | undefined): Promise<void> {
-    if (this.draining) return;
-    this.draining = true;
-    try {
-      while (this.start < this.end) {
-        const next = read();
-        if (!next) break;
-        await next;
-      }
-    } finally { this.draining = false; }
   }
 }
 

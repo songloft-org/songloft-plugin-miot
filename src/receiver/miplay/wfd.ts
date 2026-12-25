@@ -1,5 +1,5 @@
 import { VERSION } from './control';
-import { cleanup, concat, decode, incoming, Input, type Socket } from './wire';
+import { cleanup, decode, incoming, Input, SerialInput, type Socket } from './wire';
 
 const AAC = 'wfd_audio_codecs: AAC 00000001 00';
 const CAPABILITIES = [
@@ -101,25 +101,47 @@ class Negotiation {
   }
 }
 
-// Strip the MiPlay record and fixed RTP headers. Coalesce complete MPEG-TS
-// packets already in the TCP window, keeping each FFmpeg write within 64 KiB.
-export function transport(input: Input) {
-  const parts: Uint8Array[] = [];
-  let length = 0;
-  while (input.data.length >= 4) {
-    const data = input.data;
-    const size = (data[1] << 16) | (data[2] << 8) | data[3];
-    const payload = size - 12;
-    if (data[0] !== 0x24 || payload <= 0 || payload % 188 || payload > 65536) throw new Error('妙播媒体帧长度无效');
-    if (size + 4 > data.length || length + payload > 65536) break;
-    if (data[4] !== 0x80 || (data[5] & 127) !== 33) throw new Error('妙播需要 RTP MPEG-TS');
-    for (let i = 16; i < size + 4; i += 188) {
-      if (data[i] !== 0x47) throw new Error('MPEG-TS 同步字节无效');
-    }
-    parts.push(input.take(size + 4).subarray(16));
-    length += payload;
+// Keep audio in the SDK's native hex representation between the two base64
+// bridges. Per-byte atob/btoa loops in QuickJS starve the encoder on ARMv7.
+export class MediaInput extends SerialInput {
+  private chunks: string[] = [];
+  private bytes = 0;
+
+  push(data: string) {
+    const hex = __go_buffer_from(data, 'base64');
+    if (!hex) throw new Error('妙播媒体数据编码无效');
+    if (this.bytes + hex.length / 2 > 512 * 1024) throw new Error('妙播媒体接收缓冲已满');
+    this.chunks.push(hex);
+    this.bytes += hex.length / 2;
   }
-  if (length) return { data: parts.length === 1 ? parts[0] : concat(...parts), frames: parts.length };
+
+  // Offsets and lengths count bytes. Hex slices need two characters per byte.
+  take() {
+    const hex = this.chunks.join('');
+    const parts: string[] = [];
+    let offset = 0, length = 0;
+    const byte = (i: number) => parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    while (this.bytes - offset >= 4) {
+      const size = parseInt(hex.slice(offset * 2 + 2, offset * 2 + 8), 16);
+      const payload = size - 12;
+      if (byte(offset) !== 0x24 || payload <= 0 || payload % 188 || payload > 65536) throw new Error('妙播媒体帧长度无效');
+      const end = offset + size + 4;
+      if (end > this.bytes || length + payload > 65536) break;
+      if (byte(offset + 4) !== 0x80 || (byte(offset + 5) & 127) !== 33) throw new Error('妙播需要 RTP MPEG-TS');
+      for (let i = offset + 16; i < end; i += 188) {
+        if (byte(i) !== 0x47) throw new Error('MPEG-TS 同步字节无效');
+      }
+      parts.push(hex.slice((offset + 16) * 2, end * 2));
+      length += payload;
+      offset = end;
+    }
+    if (!length) return;
+    const data = __go_buffer_to_string(parts.join(''), 'base64');
+    if (!data) throw new Error('妙播媒体数据编码无效');
+    this.bytes -= offset;
+    this.chunks = this.bytes ? [hex.slice(offset * 2)] : [];
+    return { data, frames: parts.length };
+  }
 }
 
 export class WFD {
@@ -127,12 +149,12 @@ export class WFD {
   private closed = false;
   private ready = false;
   private timer?: ReturnType<typeof setTimeout>;
-  private media = new Input(512 * 1024);
+  private media = new MediaInput();
   private connecting?: Promise<void>;
 
   constructor(
     private host: string,
-    private write: (chunk: Uint8Array, frames: number) => Promise<void>,
+    private write: (chunk: string, frames: number) => Promise<void>,
     private fail: (e: unknown) => void,
   ) {}
 
@@ -164,7 +186,7 @@ export class WFD {
         socket.onData(data => {
           if (this.closed) return;
           try {
-            this.media.push(incoming(data));
+            this.media.push(data);
             if (this.ready) this.drain();
           } catch (e) { this.fail(e); }
         });
@@ -175,7 +197,7 @@ export class WFD {
   private drain() {
     void this.media.drain(() => {
       if (this.closed) return;
-      const batch = transport(this.media);
+      const batch = this.media.take();
       if (batch) return this.write(batch.data, batch.frames);
     }).catch(this.fail);
   }

@@ -31,9 +31,13 @@ function envelope(tag: 'cmd' | 'ack', value: object): Uint8Array {
   return concat(label(tag), Uint8Array.of(30), u32(body.length), body);
 }
 
+function matchesEnvelope(tag: 'cmd' | 'ack', data: Uint8Array): boolean {
+  return data.length >= 9 && data[0] === 3 && decode(data.subarray(1, 4)) === tag &&
+    data[4] === 30 && view(data).getUint32(5) === data.length - 9;
+}
+
 function unpack(tag: 'cmd' | 'ack', data: Uint8Array): Record<string, unknown> {
-  if (data.length < 9 || data[0] !== 3 || decode(data.subarray(1, 4)) !== tag ||
-      data[4] !== 30 || view(data).getUint32(5) !== data.length - 9) throw new Error('妙播认证消息格式错误');
+  if (!matchesEnvelope(tag, data)) throw new Error('妙播认证消息格式错误');
   try {
     const result = JSON.parse(decode(data.subarray(9)));
     if (result && typeof result === 'object' && !Array.isArray(result)) return result;
@@ -46,7 +50,7 @@ const profile = { authKeyType: '1', authAlgorithmType: '4', integrityType: '1', 
 export class SafetyChannel {
   private readonly material: Uint8Array;
   private readonly key: Uint8Array;
-  private receiveIV: Uint8Array;
+  private receiveIV?: Uint8Array;
   private sendIV: Uint8Array;
   private readonly challenge = randomHex(16);
   private verified = false;
@@ -57,7 +61,6 @@ export class SafetyChannel {
     this.material = utf8(bytesToHex(md5(utf8(endpoints))));
     this.key = this.material.slice(0, 16);
     // The two directions have independent CBC state.
-    this.receiveIV = this.material.slice(16);
     this.sendIV = this.key.slice();
   }
 
@@ -80,7 +83,7 @@ export class SafetyChannel {
   }
 
   answer(data: Uint8Array): Uint8Array {
-    const { authMsg } = unpack('cmd', this.open(data));
+    const { authMsg } = unpack('cmd', this.open(data, 'cmd'));
     if (this.answered || typeof authMsg !== 'string' || !/^[a-f\d]{32}$/i.test(authMsg)) {
       throw new Error('妙播双向认证请求无效');
     }
@@ -89,7 +92,7 @@ export class SafetyChannel {
   }
 
   verify(data: Uint8Array): void {
-    const { result, authMsgAck } = unpack('ack', this.open(data));
+    const { result, authMsgAck } = unpack('ack', this.open(data, 'ack'));
     if (this.verified || result !== '0' || typeof authMsgAck !== 'string' ||
         !equalBytes(utf8(authMsgAck), utf8(this.sign(this.challenge)))) throw new Error('妙播双向认证失败');
     this.verified = true;
@@ -108,15 +111,24 @@ export class SafetyChannel {
     return packet;
   }
 
-  open(data: Uint8Array): Uint8Array {
+  open(data: Uint8Array, tag?: 'cmd' | 'ack'): Uint8Array {
     const body = data.subarray(9), padding = data[4];
     if (!body.length || body.length % 16 || view(data).getUint32(0) !== 0x000701e0 ||
         padding < 1 || padding > 16 || view(data).getUint32(5, true) !== checksum(body)) {
       throw new Error('妙播数据校验失败');
     }
-    const plain = cbc(this.key, this.receiveIV, { disablePadding: true }).decrypt(body);
-    if (plain.subarray(-padding).some(byte => byte !== 0)) throw new Error('妙播数据校验失败');
-    this.receiveIV = body.slice(-16);
-    return plain.subarray(0, plain.length - padding);
+    // K70 Pro uses the type-1-compatible IV in both directions even after
+    // negotiating type 2. Only the first authentication envelope selects the
+    // inbound profile. All subsequent packets continue the same CBC chain.
+    const ivs = this.receiveIV ? [this.receiveIV] : [this.material.subarray(16), this.key];
+    for (const iv of ivs) {
+      const plain = cbc(this.key, iv, { disablePadding: true }).decrypt(body);
+      const payload = plain.subarray(0, plain.length - padding);
+      if (!this.receiveIV && (!tag || !matchesEnvelope(tag, payload))) continue;
+      if (plain.subarray(-padding).some(byte => byte !== 0)) throw new Error('妙播数据校验失败');
+      this.receiveIV = body.slice(-16);
+      return payload;
+    }
+    throw new Error('妙播认证消息格式错误');
   }
 }
