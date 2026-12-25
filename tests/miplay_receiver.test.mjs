@@ -69,9 +69,20 @@ test('saved settings, discovery, interface selection, UUID lifetime and auth pee
   await h.request('PUT', off);
   assert.deepEqual(h.datagrams.at(-2), ['leave', 'udp1', '224.0.0.251', config.address]);
   assert.deepEqual(h.datagrams.at(-1), ['close', 'udp1']);
-  assert.deepEqual(JSON.parse(h.values.get(key)), { ...config, ...off });
+  assert.deepEqual(JSON.parse(h.values.get(key)), { ...config, ...off, controlPort: 8899 });
   await h.request('PUT', config);
   assert.deepEqual(h.datagrams.at(-1), ad);
+});
+
+test('custom control port drives both the listener and the mDNS advertisement', async t => {
+  const h = await fixture(t, { ...settings, controlPort: 9000 });
+  assert.equal((await h.request()).running, true);
+  assert.ok(h.listeners.has(9000));
+  const bytes = Buffer.from(h.datagrams[1][2], 'latin1');
+  const index = bytes.indexOf('appsData=');
+  const data = Buffer.from(bytes.subarray(index + 9, index + bytes[index - 1]).toString(), 'base64');
+  assert.equal(data.readUInt16BE(5), 9000);
+  assert.equal(JSON.parse(h.values.get(key)).controlPort, 9000);
 });
 
 test('overlapping operations, unexpected listener loss and stale callbacks after restart', async t => {

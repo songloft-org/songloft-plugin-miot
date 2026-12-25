@@ -2,7 +2,7 @@ import { concatBytes } from '@noble/ciphers/utils.js';
 
 export type Socket = Awaited<ReturnType<typeof songloft.net.tcpConnect>>;
 export type Listener = Awaited<ReturnType<typeof songloft.net.tcpListen>>;
-export interface ReceiverOptions { name: string; address: string; phone: string; }
+export interface ReceiverOptions { name: string; address: string; phone: string; controlPort?: number; }
 export const CONTROL_PORT = 8899;
 export const LIVE_PATH = '/miplay/live/';
 export const concat = concatBytes;

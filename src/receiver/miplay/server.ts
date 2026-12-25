@@ -137,9 +137,9 @@ export class MiPlayServer {
   }
 
   async start(): Promise<void> {
-    const address = this.config.address + ':' + CONTROL_PORT;
+    const address = this.config.address + ':' + (this.config.controlPort || CONTROL_PORT);
     const listener = this.listener = await songloft.net.tcpListen(address, socket => this.accept(socket));
-    listener.onClose(reason => this.failed('妙播端口 ' + CONTROL_PORT + ' 已关闭。' + reason));
+    listener.onClose(reason => this.failed('妙播端口 ' + (this.config.controlPort || CONTROL_PORT) + ' 已关闭。' + reason));
     listener.onConnectionRejected(({ limit }) => this.report('妙播连接已达宿主上限 ' + limit));
     await this.discovery.start();
     if (this.failure) throw new Error(this.failure);

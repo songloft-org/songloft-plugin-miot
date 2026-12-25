@@ -63,7 +63,7 @@ export class Advertisement {
     this.address = Uint8Array.from(config.address.split('.').map(Number));
     // Mi Connect app 5 embeds the control port and identity in appsData.
     // The SRV port below describes Mi Connect, not the control channel.
-    const info = concat(u16(1155), u16(CONTROL_PORT), hash.slice(0, 6), new Uint8Array(15),
+    const info = concat(u16(1155), u16(config.controlPort || CONTROL_PORT), hash.slice(0, 6), new Uint8Array(15),
       utf8(JSON.stringify({ mico: { device_id: id } })));
     info[4] = (info[4] & 252) | 2;
     const app = concat(Uint8Array.of(129), u16(info.length), info);

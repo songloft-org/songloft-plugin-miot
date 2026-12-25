@@ -11,6 +11,7 @@ interface Settings {
   name: string;
   address: string;
   phone: string;
+  controlPort: number;
 }
 interface Status {
   config: Settings;
@@ -30,7 +31,7 @@ interface Status {
 const pageState = {
   name: "MiPlaySettings",
   createState(input) {
-    const form = reactive({ target: "", name: "", address: "", phone: "" });
+    const form = reactive({ target: "", name: "", address: "", phone: "", controlPort: 8899 as number | string });
     const status = ref<Status | null>(null);
     const pending = ref("");
     const error = ref("");
@@ -54,11 +55,18 @@ const pageState = {
     function apply(result: Status) {
       // A background status response must not overwrite an in-progress edit.
       if (!status.value || result.running) {
-        const { target, name, address, phone } = result.config;
+        const { target, name, address, phone, controlPort } = result.config;
         const ip = /^https?:\/\/([\d.]+)(?:[:/]|$)/.exec(state.config.server_host || "")?.[1];
-        Object.assign(form, { target, name, address: address || ip || "", phone });
+        Object.assign(form, { target, name, address: address || ip || "", phone, controlPort: controlPort || 8899 });
       }
       status.value = result;
+    }
+    // 端口保留用户输入的原文：留空交给后端用默认端口，其余原样交给后端校验，
+    // 避免非法输入被静默回落成默认端口。
+    function payload() {
+      const { controlPort, ...rest } = form;
+      const port = String(controlPort).trim();
+      return port === "" ? rest : { ...rest, controlPort: /^\d+$/.test(port) ? Number(port) : port };
     }
     function schedule() {
       clearTimeout(timer);
@@ -89,11 +97,11 @@ const pageState = {
       pending.value = action;
       try {
         if (action === "check") {
-          const info = await post<{ preset: string }>("/miplay/check", { ...form });
+          const info = await post<{ preset: string }>("/miplay/check", payload());
           if (!disposed && input.active !== false) notify("网卡和宿主转码检查通过 · " + info.preset, "success");
         } else {
           const result = await put<Status>("/miplay/config",
-            action === "stop" ? { enabled: false } : { ...form, enabled: true });
+            action === "stop" ? { enabled: false } : { ...payload(), enabled: true });
           if (!disposed) apply(result);
         }
       } catch (e) {
@@ -184,6 +192,14 @@ export default function MiPlaySettings(props: { active?: boolean }) {
               modelValue={vm.form.phone}
               disabled={disabled}
               onUpdateModelValue={(value: string) => { vm.form.phone = value; }}
+            />
+          </SettingRow>
+          <SettingRow title="妙播端口" subtitle="默认 8899，手机按这个端口连接。" stacked>
+            <SlInput
+              aria-label="妙播控制端口"
+              modelValue={String(vm.form.controlPort)}
+              disabled={disabled}
+              onUpdateModelValue={(value: string) => { vm.form.controlPort = value; }}
             />
           </SettingRow>
           {status.connected ? (

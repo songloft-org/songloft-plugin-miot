@@ -8,7 +8,7 @@ import { receiverTargets, type ReceiverTarget } from './targets';
 import { checkReceiver, MiPlayServer, unavailable } from './miplay/server';
 import { MAX_READERS } from './miplay/stream';
 import { PRESET } from './miplay/encoder';
-import { message, type ReceiverOptions } from './miplay/wire';
+import { message, CONTROL_PORT, type ReceiverOptions } from './miplay/wire';
 import { MiPlayPlayback } from './miplay-playback';
 
 interface Settings extends ReceiverOptions { enabled: boolean; target: string; }
@@ -17,7 +17,7 @@ const KEY = 'miplay_receiver_config';
 const idle = () => ({ connected: false, frames: 0, bytes: 0, readers: 0, problem: '' });
 
 function settings(input: Partial<Settings>): Settings {
-  const { enabled, name, address, phone, target } = input;
+  const { enabled, name, address, phone, target, controlPort } = input;
   const lan = (ip: unknown): ip is string =>
     typeof ip === 'string' && isAllowedPeer(ip, []) && !ip.startsWith('127.') && !ip.startsWith('169.254.');
   if (typeof enabled !== 'boolean') throw new Error('请指定妙播开关');
@@ -27,11 +27,15 @@ function settings(input: Partial<Settings>): Settings {
   if (!lan(address)) throw new Error('请输入服务器的局域网 IPv4 地址');
   if (phone !== '' && !lan(phone)) throw new Error('请填写手机的局域网 IPv4 地址或留空');
   if (typeof target !== 'string' || !target) throw new Error('请选择目标音箱或分组');
-  return { enabled, name: name.trim(), address, phone, target };
+  // controlPort 省略时沿用默认端口（存量配置没有这个字段）。null 不算省略：前端
+  // 非法输入经 JSON 序列化会变成 null，静默回落会把用户填的端口丢掉。
+  const port = controlPort === undefined ? CONTROL_PORT : controlPort;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('请输入 1 至 65535 的妙播端口');
+  return { enabled, name: name.trim(), address, phone, target, controlPort: port };
 }
 
 export class MiPlayReceiver {
-  private config: Settings = { enabled: false, name: 'Songloft 小爱', address: '', phone: '', target: '' };
+  private config: Settings = { enabled: false, name: 'Songloft 小爱', address: '', phone: '', target: '', controlPort: CONTROL_PORT };
   private session?: Session;
   private error = '';
   private queue = Promise.resolve();
