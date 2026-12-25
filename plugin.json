@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/songloft-org/plugin-toolchain/main/schemas/plugin.schema.json",
   "name": "智能音箱",
-  "version": "2026.12.25.0",
+  "version": "2026.12.25.2",
   "description": "通过 MIoT 协议把歌曲投放到智能音箱设备",
   "author": "Songloft Team",
   "homepage": "https://github.com/songloft-org/songloft-plugin-miot",
@@ -29,9 +29,9 @@
     "/miplay/live"
   ],
   "updateUrl": "https://raw.githubusercontent.com/songloft-org/songloft-plugin-miot/main/plugin.json",
-  "download_url": "https://github.com/songloft-org/songloft-plugin-miot/releases/download/v2026.12.25.0/miot.jsplugin.zip",
-  "entryHash": "b8c2616ba9c6edfdecd8d87b46a715a0aefd2be77629b915199bbf942369144d",
-  "zipHash": "e88cfb1ccc53d9edd1643609b43baff3a54dc1aa420d7ac40f87dd10a3e4794b",
-  "releaseSource": "d7503f86ab476ace9259d5896583351132c30f8a",
+  "download_url": "https://github.com/songloft-org/songloft-plugin-miot/releases/download/v2026.12.25.2/miot.jsplugin.zip",
+  "entryHash": "5856de2ee0b31668d10635af0212d1d2176ce5c2d069624ec4b8af3e414a4558",
+  "zipHash": "bdc081a1e8564efbd1efb7eee33c37f1321049b25b25cfaa3b991ccc286eb4dd",
+  "releaseSource": "338ebf302735329a0f86818f83a8f2ac890dbcf2",
   "staticHash": false
 }
