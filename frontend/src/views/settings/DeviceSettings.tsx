@@ -16,6 +16,7 @@ import SlSelect from "../../ui/SlSelect.tsx";
 import SlSwitch from "../../ui/SlSwitch.tsx";
 import SlDisclosure from "../../ui/SlDisclosure.tsx";
 import DLNAReceiverSettings from "./DLNAReceiverSettings.tsx";
+import MiPlaySettings from "./MiPlaySettings.tsx";
 import { del, postEnvelope } from "../../api";
 import { serverUrl, openExternal, navigation } from "../../runtime";
 import {
@@ -1297,6 +1298,13 @@ export default function DeviceSettings(props: any) {
         </NativeView>
       </SectionCard>
       <DLNAReceiverSettings active={props.active} />
+      <SlDisclosure
+        title="小米妙播"
+        icon="speaker"
+        description="从手机控制中心投放到音箱或分组。启用后随插件启动。"
+      >
+        <MiPlaySettings active={props.active} />
+      </SlDisclosure>
       <SlDisclosure
         title="高级设备兼容"
         icon="speaker"

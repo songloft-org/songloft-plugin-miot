@@ -16,13 +16,15 @@
     "sync:tts": "node scripts/sync-tts-commands.mjs"
   },
   "devDependencies": {
-    "@songloft/plugin-builder": "2.22.0",
-    "@songloft/plugin-sdk": "2.18.0",
+    "@songloft/plugin-builder": "2.32.0",
+    "@songloft/plugin-sdk": "2.32.0",
     "pinyin-pro": "^3.28.1",
     "segmentit": "^2.0.3",
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/hashes": "2.5.1",
     "pako": "^1.0.11"
   }
 }

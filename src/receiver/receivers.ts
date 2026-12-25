@@ -1,7 +1,7 @@
 import type { HTTPRequest, HTTPResponse } from '@songloft/plugin-sdk';
 import type { ConfigManager } from '../config/manager';
 import type { MinaService } from '../service/service';
-import type { DeviceTargetRef } from '../types';
+import { receiverTargets, type ReceiverTarget } from './targets';
 import type { PlaylistManagerMap } from '../player/manager';
 import { SSDPDiscovery } from './discovery';
 import { DLNAReceiver, newUUID } from './receiver';
@@ -10,10 +10,8 @@ import { isAllowedPeer, normalizeAllowedSubnets, peerIP, validateBaseURL } from 
 interface Settings { enabled: boolean; name: string; base_url: string; enabled_ids: string[]; allowed_subnets: string[]; }
 type SettingsInput = Omit<Settings, 'allowed_subnets'> & { allowed_subnets?: unknown };
 interface Identity { key: string; uuid: string; }
-interface Target { key: string; account_id: string; device_id: string; name: string; group_id: string; members: DeviceTargetRef[]; available: boolean; error: string; }
 const CONFIG_KEY = 'dlna_receiver_config';
 const IDENTITIES_KEY = 'dlna_receiver_devices';
-const keyOf = (account: string, device: string) => JSON.stringify([account, device]);
 
 export class DLNAReceivers {
   private config: Settings = { enabled: false, name: 'Songloft 小爱音箱', base_url: '', enabled_ids: [], allowed_subnets: [] };
@@ -22,7 +20,7 @@ export class DLNAReceivers {
   private discovery = new SSDPDiscovery();
   private queue = Promise.resolve();
   private error = '';
-  private targetsSnapshot = new Map<string, Target>();
+  private targetsSnapshot = new Map<string, ReceiverTarget>();
   private closed = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -62,29 +60,8 @@ export class DLNAReceivers {
     return next;
   }
 
-  private async targets(): Promise<Target[]> {
-    const accounts = await this.configs.getAccounts();
-    const groups = await this.configs.getDeviceGroups();
-    const grouped = new Set(groups.filter(g => g.members.length >= 2).flatMap(g => g.members.map(m => keyOf(m.account_id, m.device_id))));
-    const managed = new Set(accounts.flatMap(a => a.devices.filter(d => d.managed).map(d => keyOf(a.id, d.device_id))));
-    const targets: Target[] = accounts.flatMap(a => a.devices.filter(d => d.managed && !grouped.has(keyOf(a.id, d.device_id)))
-      .map(d => ({
-        key: keyOf(a.id, d.device_id), account_id: a.id, device_id: d.device_id, name: d.device_name || d.device_id,
-        group_id: '', members: [{ account_id: a.id, device_id: d.device_id }], available: true, error: ''
-      })));
-    for (const group of groups) {
-      if (group.members.length < 2) continue;
-      const available = group.members.every(m => managed.has(keyOf(m.account_id, m.device_id)));
-      targets.push({
-        key: JSON.stringify(['group', group.id, '']), ...group.members[0], name: group.name,
-        group_id: group.id, available, error: available ? '' : '分组成员须全部存在且已启用管理', members: group.members.map(m => ({ account_id: m.account_id, device_id: m.device_id }))
-      });
-    }
-    return targets;
-  }
-
   private async reconcile(): Promise<void> {
-    const targets = await this.targets();
+    const targets = await receiverTargets(this.configs);
     const identities = [...this.identities];
     for (const target of targets) {
       if (identities.some(i => i.key === target.key)) continue;

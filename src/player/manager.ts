@@ -552,8 +552,9 @@ export class PlaylistManager {
   private pendingPlayback = new Set<Promise<unknown>>();
   private externalOperations = new Set<Promise<unknown>>();
 
-  /** DLNA 接管前作废歌单驱动，并等已在途的推送结束，避免云端请求反向覆盖。 */
+  /** 投放接管时先撤销旧控制权，等歌单和上一个投放源的在途指令结束。 */
   async beginExternalPlayback(onRelease: (targetsChanged: boolean) => void | Promise<void>): Promise<boolean> {
+    if (this.externalPlayback) this.endExternalPlayback();
     this.invalidateInteraction();
     this.minaService.notifyControl?.(this.accountId, this.deviceId);
     this.externalPlayback = true;
@@ -562,7 +563,7 @@ export class PlaylistManager {
     this.cleanup();
     this.clearVoiceSuspend();
     this.state = 'stopped';
-    await Promise.allSettled(Array.from(this.pendingPlayback));
+    await Promise.allSettled([...this.pendingPlayback, ...this.externalOperations]);
     if (!this.externalPlayback || epoch !== this.playbackEpoch) return false;
     this.cleanup();
     this.state = 'stopped';
