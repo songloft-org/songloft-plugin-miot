@@ -15,6 +15,12 @@
 - [songloft-org/songloft-plugin-miot#173](https://github.com/songloft-org/songloft-plugin-miot/issues/173) 引入第二个投放源。基线 `56cd487` 直接替换释放回调，旧源仍可向音箱发指令。`3080c6f` 先撤销旧源，再等待在途控制结束。用 `player_failures` 验证交接，音量与停止指令要匹配当前会话。Seen 1× (2026-12-25)。
 - 在 songloft-org/songloft `856f258` 上，创建响应后立即返回可能早于异步打开，真实拉流曾返回 HTTP 503。`3080c6f` 只等响应头确认，随即返回句柄，音频写入独立进行。用 `miplay_stream` 覆盖打开时来包和慢读，联调用 8 个 HTTP 读者比对相同的可解码 MP3。拉流成功不能证明实体音箱发声。
 
+### 分别验证妙播的手机连接、媒体处理和音箱拉流
+
+- [songloft-org/songloft-plugin-miot#179](https://github.com/songloft-org/songloft-plugin-miot/pull/179) 的 Redmi K70 Pro 真机测试中，手机协商类型 2 后使用类型 1 兼容模式。隔离宿主上，官方包 v2026.12.25.2（`d5d39e8`）可完成常规认证，用该兼容模式则在收到媒体前失败。`a1515f2` 只在首个认证包识别接收模式，后续保持同一会话状态，保留双向认证与完整性校验。用 `miplay_protocol` 覆盖两种模式。Seen 1× (2026-12-25)。
+- 在 ARMv7 的 Songloft `8d34b7f` 上，QuickJS 逐字节转换曾使 512 KiB 接收缓冲耗尽。改用宿主的批量转换，保留帧校验、缓冲上限和每次 64 KiB 的写入上限。实机连续收到 4,610 帧，产生 2,358,720 字节 MP3 时，音箱仍未开始拉流。
+- 分网段时，手机发现和音箱拉流可能需要不同的服务器地址。核对 mDNS、实际监听端口、音箱的 HTTP 连接和现场听感。早期测试中有 GET 但未听到测试语音。用 `a1515f2` 的代码复测，手机直连服务器，音箱通过单独的局域网入口拉流。服务端显示一个读者，现场确认小爱音箱 Play 播放了手机手动选择的音频。
+
 ### 冷启动索引重试要覆盖定时播放
 
 - [songloft-org/songloft#644](https://github.com/songloft-org/songloft/issues/644) 的日志记录了 `索引刷新失败: interrupted`。插件基线 `0c2abfd` 的启动刷新只尝试一次，定时播放在索引尚未就绪时立即失败。索引通过宿主的歌曲和歌单桥接读取。音箱账号令牌刷新是独立流程，日志的时间重合无法证实两者有因果关系。
