@@ -12,6 +12,7 @@ interface Settings {
   address: string;
   phone: string;
   controlPort: number;
+  speakerAddress: string;
 }
 interface Status {
   config: Settings;
@@ -31,7 +32,7 @@ interface Status {
 const pageState = {
   name: "MiPlaySettings",
   createState(input) {
-    const form = reactive({ target: "", name: "", address: "", phone: "", controlPort: 8899 as number | string });
+    const form = reactive({ target: "", name: "", address: "", phone: "", speakerAddress: "", controlPort: 8899 as number | string });
     const status = ref<Status | null>(null);
     const pending = ref("");
     const error = ref("");
@@ -55,9 +56,9 @@ const pageState = {
     function apply(result: Status) {
       // A background status response must not overwrite an in-progress edit.
       if (!status.value || result.running) {
-        const { target, name, address, phone, controlPort } = result.config;
+        const { target, name, address, phone, speakerAddress, controlPort } = result.config;
         const ip = /^https?:\/\/([\d.]+)(?:[:/]|$)/.exec(state.config.server_host || "")?.[1];
-        Object.assign(form, { target, name, address: address || ip || "", phone, controlPort: controlPort || 8899 });
+        Object.assign(form, { target, name, address: address || ip || "", phone, speakerAddress, controlPort: controlPort || 8899 });
       }
       status.value = result;
     }
@@ -183,6 +184,15 @@ export default function MiPlaySettings(props: { active?: boolean }) {
               modelValue={vm.form.address}
               disabled={disabled}
               onUpdateModelValue={(value: string) => { vm.form.address = value; }}
+            />
+          </SettingRow>
+          <SettingRow title="音箱访问服务器的 IPv4" stacked>
+            <SlInput
+              aria-label="音箱访问服务器的 IPv4 地址"
+              placeholder="留空使用服务器局域网 IPv4"
+              modelValue={vm.form.speakerAddress}
+              disabled={disabled}
+              onUpdateModelValue={(value: string) => { vm.form.speakerAddress = value; }}
             />
           </SettingRow>
           <SettingRow title="仅允许这台手机" subtitle="留空允许局域网内的手机连接。" stacked>

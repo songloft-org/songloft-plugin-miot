@@ -9,7 +9,7 @@ const js = ts.transpileModule(source + '\nreturn { form, status, error, phase, t
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
 }).outputText;
 const initial = {
-  config: { target: '', name: '测试', address: '', phone: '', enabled: false },
+  config: { target: '', name: '测试', address: '', controlPort: 8899, speakerAddress: '', phone: '', enabled: false },
   targets: [
     { key: 'x', name: '无效分组', count: 2, available: false },
     { key: 'g', name: '全屋', count: 2, available: true },
@@ -46,24 +46,45 @@ test('MiPlay offers only available targets, carries over the LAN IP and keeps dr
   const h = setup();
   await flush();
   assert.equal(h.form.address, '192.168.1.2');
+  assert.equal(h.form.controlPort, 8899);
+  assert.equal(h.form.speakerAddress, '');
   assert.deepEqual(h.targets.value, [{ value: 'g', label: '全屋 · 2 台' }]);
   h.form.target = 'g';
   h.form.name = '编辑中';
+  h.form.controlPort = '18899';
+  h.form.speakerAddress = '192.168.8.2';
   await h.refresh();
   assert.equal(h.form.name, '编辑中');
+  assert.equal(h.form.controlPort, '18899');
+  assert.equal(h.form.speakerAddress, '192.168.8.2');
   await h.act('check');
-  assert.deepEqual(h.calls[0], ['/miplay/check', h.form]);
+  assert.deepEqual(h.calls[0], ['/miplay/check', { ...h.form, controlPort: 18899 }]);
   assert.equal(h.notifications[0][1], 'success');
   assert.match(h.notifications[0][0], /宿主转码.*mp3-192k/);
   assert.equal(h.timers.size, 0);
   await h.act('start');
   assert.equal(h.calls[1][1].enabled, true);
+  assert.equal(h.calls[1][1].controlPort, 18899);
+  assert.equal(h.calls[1][1].speakerAddress, '192.168.8.2');
   assert.equal(h.phase.value, '等待投放');
   assert.equal(h.timers.size, 1);
   await h.act('stop');
   assert.deepEqual(h.calls[2], ['/miplay/config', { enabled: false }]);
   assert.equal(h.phase.value, '已关闭');
   assert.equal(h.timers.size, 0);
+});
+
+test('blank port keeps the default, invalid text is sent to the server for explicit validation', async () => {
+  const h = setup();
+  await flush();
+  h.form.speakerAddress = '192.168.8.2';
+  h.form.controlPort = '';
+  await h.act('check');
+  assert.equal(Object.hasOwn(h.calls[0][1], 'controlPort'), false);
+  assert.equal(h.calls[0][1].speakerAddress, '192.168.8.2');
+  h.form.controlPort = '12.5';
+  await h.act('check');
+  assert.equal(h.calls[1][1].controlPort, '12.5');
 });
 
 test('a late status cannot undo a write; no duplicate starts or polling after unmount', async () => {

@@ -7,6 +7,84 @@ const key = 'miplay_receiver_config';
 const mute = frame(12, Buffer.alloc(4));
 const off = { enabled: false };
 
+function advertisedApp(datagram) {
+  const bytes = Buffer.from(datagram[2], 'latin1');
+  const index = bytes.indexOf('appsData=');
+  assert.ok(index > 0);
+  return Buffer.from(bytes.subarray(index + 9, index + bytes[index - 1]).toString(), 'base64');
+}
+
+test('new and legacy MiPlay settings default to TCP 8899, invalid ports never start or persist', async t => {
+  const h = await fixture(t);
+  assert.equal((await h.request()).config.controlPort, 8899);
+  for (const controlPort of [0, -1, 65536, 1.25, '8899', '', null, true]) {
+    for (const method of ['POST', 'PUT']) {
+      assert.match((await h.request(method, { ...settings, controlPort }, 400)).error, /妙播端口/);
+    }
+  }
+  assert.equal(h.values.size + h.listeners.size + h.pipes.length, 0);
+  const legacy = { ...settings };
+  delete legacy.controlPort;
+  delete legacy.speakerAddress;
+  const state = await h.request('PUT', legacy);
+  assert.equal(state.config.controlPort, 8899);
+  assert.equal(state.config.speakerAddress, '');
+  assert.deepEqual([...h.listeners.keys()], [8899]);
+  assert.equal(advertisedApp(h.datagrams[1]).readUInt16BE(5), 8899);
+});
+
+test('only the speaker URL uses the routed address, retaining the host port and base path', async t => {
+  const h = await fixture(t);
+  for (const speakerAddress of ['127.0.0.1', '8.8.8.8', '10.0.0.1:58091', 'http://10.0.0.1', '10.0.0.1/live', null]) {
+    assert.match((await h.request('POST', { ...settings, speakerAddress }, 400)).error, /音箱/);
+    assert.match((await h.request('PUT', { ...settings, speakerAddress }, 400)).error, /音箱/);
+  }
+  assert.equal(h.values.size + h.listeners.size + h.pipes.length, 0);
+  const cfg = { ...settings, speakerAddress: '192.168.8.2' };
+  await h.request('PUT', cfg);
+  assert.equal(h.datagrams[0][3], settings.address);
+  const ad = Buffer.from(h.datagrams[1][2], 'latin1');
+  assert.ok(ad.includes(Buffer.from([192, 168, 1, 2])));
+  assert.ok(!ad.includes(Buffer.from([192, 168, 8, 2])));
+  const { phone, pipe } = await h.cast();
+  pipe.emit(Buffer.alloc(512));
+  await flush();
+  const url = new URL(h.calls.find(c => c[0] === 'play')[2]);
+  assert.equal(url.origin, 'http://192.168.8.2:58091');
+  assert.ok(url.pathname.startsWith('/music/api/v1/jsplugin/miot/miplay/live/'));
+  await phone.receive(frame(2));
+  await flush();
+  await h.request('PUT', off);
+  assert.deepEqual(JSON.parse(h.values.get(key)), { ...cfg, ...off });
+});
+
+test('custom control port survives restart, stop and bind failure, and matches discovery', async t => {
+  const h = await fixture(t, { ...settings, controlPort: 18899 });
+  const id = h.values.get('miplay_device_id');
+  assert.deepEqual([...h.listeners.keys()], [18899]);
+  assert.equal(advertisedApp(h.datagrams[1]).readUInt16BE(5), 18899);
+  await h.phone(18899);
+  assert.match((await h.request('PUT', settings, 400)).error, /先停止/);
+  await h.request('PUT', off);
+  assert.equal(h.listeners.size, 0);
+  const saved = h.values.get(key);
+  assert.equal(JSON.parse(saved).controlPort, 18899);
+  const busy = await h.host.net.tcpListen(settings.address + ':8899', () => {});
+  assert.match((await h.request('PUT', settings, 400)).error, /address already in use/);
+  assert.equal(h.values.get(key), saved);
+  assert.equal((await h.request()).running, false);
+  await busy.close();
+  for (const controlPort of [1, 65535]) {
+    const state = await h.request('PUT', { ...settings, controlPort });
+    assert.equal(state.config.controlPort, controlPort);
+    assert.equal(JSON.parse(h.values.get(key)).controlPort, controlPort);
+    assert.deepEqual([...h.listeners.keys()], [controlPort]);
+    assert.equal(advertisedApp(h.datagrams.at(-1)).readUInt16BE(5), controlPort);
+    assert.equal(h.values.get('miplay_device_id'), id);
+    await h.request('PUT', off);
+  }
+});
+
 test('only managed targets and private IPv4 addresses are permitted, with no persisted probes', async t => {
   const h = await fixture(t);
   for (const invalid of [{ address: '0.0.0.0' }, { address: '127.0.0.1' }, { address: '224.0.0.251' },
@@ -46,7 +124,9 @@ test('older host, missing encoder, bind errors and failed storage never report s
 
 test('saved settings, discovery, interface selection, UUID lifetime and auth peer filtering', async t => {
   const config = { ...settings, phone: peer };
-  const h = await fixture(t, config);
+  const legacy = { ...config };
+  delete legacy.controlPort;
+  const h = await fixture(t, legacy);
   assert.equal((await h.request()).running, true);
   assert.equal(h.accept(8899, '192.168.1.9').closed, true);
   assert.equal(h.accept(8899, '8.8.8.8').closed, true);
@@ -56,8 +136,7 @@ test('saved settings, discovery, interface selection, UUID lifetime and auth pee
   assert.deepEqual(ad.slice(3), ['224.0.0.251:5353', config.address, { ttl: 255 }]);
   const bytes = Buffer.from(ad[2], 'latin1');
   assert.ok(bytes.includes(Buffer.from('name=' + config.name)));
-  const index = bytes.indexOf('appsData=');
-  const data = Buffer.from(bytes.subarray(index + 9, index + bytes[index - 1]).toString(), 'base64');
+  const data = advertisedApp(ad);
   assert.equal(data.readUInt16BE(5), 8899);
   assert.equal(JSON.parse(data.subarray(28)).mico.device_id, h.values.get('miplay_device_id'));
   const query = Buffer.from('1234000000010000000000000b5f6d692d636f6e6e656374045f756470056c6f63616c00000c0001', 'hex');
@@ -69,7 +148,7 @@ test('saved settings, discovery, interface selection, UUID lifetime and auth pee
   await h.request('PUT', off);
   assert.deepEqual(h.datagrams.at(-2), ['leave', 'udp1', '224.0.0.251', config.address]);
   assert.deepEqual(h.datagrams.at(-1), ['close', 'udp1']);
-  assert.deepEqual(JSON.parse(h.values.get(key)), { ...config, ...off, controlPort: 8899 });
+  assert.deepEqual(JSON.parse(h.values.get(key)), { ...config, ...off });
   await h.request('PUT', config);
   assert.deepEqual(h.datagrams.at(-1), ad);
 });
@@ -78,9 +157,7 @@ test('custom control port drives both the listener and the mDNS advertisement', 
   const h = await fixture(t, { ...settings, controlPort: 9000 });
   assert.equal((await h.request()).running, true);
   assert.ok(h.listeners.has(9000));
-  const bytes = Buffer.from(h.datagrams[1][2], 'latin1');
-  const index = bytes.indexOf('appsData=');
-  const data = Buffer.from(bytes.subarray(index + 9, index + bytes[index - 1]).toString(), 'base64');
+  const data = advertisedApp(h.datagrams[1]);
   assert.equal(data.readUInt16BE(5), 9000);
   assert.equal(JSON.parse(h.values.get(key)).controlPort, 9000);
 });

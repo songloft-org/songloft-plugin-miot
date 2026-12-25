@@ -5,7 +5,7 @@ import { fixture, frame, load, peer, settings } from './miplay_helpers.mjs';
 import { envelope, sender } from './miplay_safety.mjs';
 
 const { Input } = load('../src/receiver/miplay/wire.ts');
-const { transport } = load('../src/receiver/miplay/wfd.ts');
+const { MediaInput } = load('../src/receiver/miplay/wfd.ts');
 const { Advertisement } = load('../src/receiver/miplay/discovery.ts');
 
 test('legacy challenge is mandatory, OPEN is bound to its peer, and malformed controls never start FFmpeg', async t => {
@@ -33,32 +33,58 @@ test('legacy challenge is mandatory, OPEN is bound to its peer, and malformed co
   assert.ok((await h.request()).running);
 });
 
-test('the sender and receiver complete mutual authentication and keep CBC direction state across frames', async t => {
+for (const mode of ['type-2', 'type-1-compat']) {
+  test('mutual authentication on a custom port keeps CBC direction state across frames: ' + mode, async t => {
+    const h = await fixture(t, { ...settings, controlPort: 18899 });
+    const socket = await h.phone(18899);
+    const tx = sender(socket.localAddr, socket.remoteAddr, mode);
+    await socket.receive(frame(0x1400, tx.offer, 12));
+    const pair = socket.sent.at(-1);
+    assert.equal(pair.readUInt16BE(1), 0x1401);
+    const next = 9 + pair.readUInt32BE(5);
+    assert.equal(pair.readUInt16BE(next + 1), 0x1402);
+    await socket.receive(frame(0x1402, tx.challenge(), 13));
+    const answer = tx.answer(pair.subarray(next + 9));
+    const ack = socket.sent.at(-1);
+    assert.equal(ack.readUInt16BE(1), 0x1403);
+    tx.verify(ack.subarray(9));
+    await socket.receive(Buffer.concat([frame(0x1403, answer, 14), frame(0x0e, tx.seal(Buffer.alloc(0)), 15)]));
+    assert.equal(socket.sent.at(-1).readUInt16BE(1), 15);
+    assert.equal(tx.open(socket.sent.at(-1).subarray(9)).readUInt32BE(1), 25);
+    await socket.receive(frame(0, tx.seal(Buffer.from('wfd://' + peer + ':7236?mirrorMode=2')), 16));
+    await flush();
+    assert.equal((await h.request()).connected, true);
+    const corrupt = tx.seal(Buffer.alloc(0));
+    corrupt[9] ^= 1;
+    await socket.receive(frame(26, corrupt, 17));
+    await flush();
+    assert.match((await h.request()).error, /校验/);
+    assert.ok(h.sockets.every(s => s.closed));
+  });
+}
+
+test('K70 Pro framing still requires the correct envelope direction and mutual authentication', async t => {
   const h = await fixture(t, settings);
-  const socket = await h.phone();
-  const tx = sender(socket.localAddr, socket.remoteAddr);
-  await socket.receive(frame(0x1400, tx.offer, 12));
-  const pair = socket.sent.at(-1);
-  assert.equal(pair.readUInt16BE(1), 0x1401);
-  const next = 9 + pair.readUInt32BE(5);
-  assert.equal(pair.readUInt16BE(next + 1), 0x1402);
-  await socket.receive(frame(0x1402, tx.challenge(), 13));
-  const answer = tx.answer(pair.subarray(next + 9));
-  const ack = socket.sent.at(-1);
-  assert.equal(ack.readUInt16BE(1), 0x1403);
-  tx.verify(ack.subarray(9));
-  await socket.receive(Buffer.concat([frame(0x1403, answer, 14), frame(0x0e, tx.seal(Buffer.alloc(0)), 15)]));
-  assert.equal(socket.sent.at(-1).readUInt16BE(1), 15);
-  assert.equal(tx.open(socket.sent.at(-1).subarray(9)).readUInt32BE(1), 25);
-  await socket.receive(frame(0, tx.seal(Buffer.from('wfd://' + peer + ':7236?mirrorMode=2')), 16));
-  await flush();
-  assert.equal((await h.request()).connected, true);
-  const corrupt = tx.seal(Buffer.alloc(0));
-  corrupt[9] ^= 1;
-  await socket.receive(frame(26, corrupt, 17));
-  await flush();
-  assert.match((await h.request()).error, /校验/);
-  assert.ok(h.sockets.every(s => s.closed));
+  for (const testCase of ['direction', 'invalid ack', 'incomplete']) {
+    const socket = await h.phone();
+    const tx = sender(socket.localAddr, socket.remoteAddr, 'type-1-compat');
+    await socket.receive(frame(0x1400, tx.offer));
+    if (testCase === 'direction') {
+      await socket.receive(frame(0x1403, tx.challenge()));
+    } else {
+      await socket.receive(frame(0x1402, tx.challenge()));
+      assert.equal(socket.closed, false);
+      if (testCase === 'invalid ack') {
+        await socket.receive(frame(0x1403, tx.seal(envelope('ack', { result: '0', authMsgAck: '0'.repeat(64) }))));
+      } else {
+        await socket.receive(frame(0x0e, tx.seal(Buffer.alloc(0))));
+      }
+    }
+    await flush();
+    assert.ok(socket.closed);
+    assert.equal((await h.request()).connected, false);
+  }
+  assert.equal(h.calls.length + h.sockets.length, 0);
 });
 
 test('an incomplete safety handshake cannot issue commands, failed volume reads never look like mute', async t => {
@@ -100,31 +126,48 @@ test('media, FFmpeg output and negotiated RTSP are all required for playback', a
   assert.match((await h.request()).error, /媒体帧/);
 });
 
-test('media framing is incremental and batches TS without exceeding 64 KiB writes', () => {
-  const input = new Input(128 * 1024);
-  const packet = Buffer.alloc(204);
+test('media framing is incremental and batches TS without exceeding 64 KiB writes', async t => {
+  await fixture(t, settings);
+  const input = new MediaInput();
+  const packet = Buffer.from(Array.from({ length: 204 }, (_, i) => (i * 71) % 256));
   packet.set([36, 0, 0, 200, 128, 161]);
   packet[16] = 0x47;
-  input.push(packet.subarray(0, 16));
-  assert.equal(transport(input), undefined);
-  input.push(packet.subarray(16));
-  input.push(Buffer.concat(Array(400).fill(packet)));
-  const batches = [transport(input), transport(input)];
+  input.push(packet.subarray(0, 16).toString('base64'));
+  assert.equal(input.take(), undefined);
+  input.push(packet.subarray(16).toString('base64'));
+  input.push(Buffer.concat(Array(400).fill(packet)).toString('base64'));
+  const batches = [input.take(), input.take()];
   assert.equal(batches[0].frames + batches[1].frames, 401);
   for (const { data, frames } of batches) {
-    assert.ok(data.length <= 65536);
-    assert.equal(data.length, 188 * frames);
-    assert.equal(data[0], 0x47);
+    const ts = Buffer.from(data, 'base64');
+    assert.ok(ts.length <= 65536);
+    assert.deepEqual(ts, Buffer.concat(Array(frames).fill(packet.subarray(16))));
   }
-  assert.equal(input.data.length, 0);
-  assert.throws(() => input.push(Buffer.alloc(128 * 1024 + 1)), /缓冲/);
+  assert.equal(input.take(), undefined);
+  assert.throws(() => input.push(Buffer.alloc(512 * 1024 + 1).toString('base64')), /缓冲/);
+  assert.throws(() => new Input(16).push(packet), /缓冲/);
   for (const [index, value] of [[4, 0], [5, 0], [16, 0]]) {
-    const damaged = new Input(204);
+    const damaged = new MediaInput();
     const copy = Buffer.from(packet);
     copy[index] = value;
-    damaged.push(copy);
-    assert.throws(() => transport(damaged), /RTP|MPEG-TS/);
+    damaged.push(copy.toString('base64'));
+    assert.throws(() => damaged.take(), /RTP|MPEG-TS/);
   }
+});
+
+test('fragmented media uses the host buffer bridge and preserves all TS bytes without atob', async t => {
+  const h = await fixture(t, settings);
+  const { pipe, media } = await h.cast();
+  const frame = Buffer.from(Array.from({ length: 16 + 188 * 7 }, (_, i) => i % 256));
+  frame.set([36, 0, 5, 48, 128, 33]);
+  for (let i = 16; i < frame.length; i += 188) frame[i] = 71;
+  const full = Buffer.concat(Array(70).fill(frame));
+  const decode = t.mock.method(globalThis, 'atob');
+  for (let i = 0; i < full.length; i += 1571) media.receive(full.subarray(i, i + 1571));
+  await flush();
+  assert.equal(decode.mock.callCount(), 0);
+  assert.deepEqual(Buffer.concat(pipe.writes.slice(1)), Buffer.concat(Array(70).fill(frame.subarray(16))));
+  assert.equal((await h.request()).frames, 71);
 });
 
 test('mDNS rejects unrelated queries, response packets and circular compression pointers', () => {

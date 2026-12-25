@@ -27,8 +27,12 @@ export async function checkReceiver(config: ReceiverOptions) {
   const iface = interfaces.find(n => n.up && n.multicast && !n.loopback &&
     n.addresses.some(address => address.split('/')[0] === config.address));
   if (!iface) throw new Error('请选择正在运行且支持组播的本机网卡地址');
-  const base = urls.find(url => url.startsWith('http://' + config.address + ':'));
-  if (!base) throw new Error('Songloft 未提供所选网卡的局域网访问地址');
+  const origin = 'http://' + config.address;
+  const local = urls.find(url => url.startsWith(origin + ':'));
+  if (!local) throw new Error('Songloft 未提供所选网卡的局域网访问地址');
+  // A speaker on another subnet may reach this host via a port forward.
+  // Preserve the host's port and base path. Discovery still uses the local NIC.
+  const base = config.speakerAddress ? 'http://' + config.speakerAddress + local.slice(origin.length) : local;
   // Check the actual host policy and shared transcode budget, then release
   // the slot. An idle receiver never keeps a running encoder.
   const probe = await openEncoder();

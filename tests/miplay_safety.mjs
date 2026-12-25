@@ -24,11 +24,12 @@ export function envelope(tag, value) {
   return data;
 }
 
-export function sender(server, phone) {
+export function sender(server, phone, ivMode = 'type-2') {
   const material = (server + phone).replaceAll(':', '').replace(/\d/g, d => String.fromCharCode(97 + Number(d)));
   const secret = Buffer.from(createHash('md5').update(material).digest('hex'));
   const key = secret.subarray(0, 16);
-  const send = createCipheriv('aes-128-cbc', key, secret.subarray(16)).setAutoPadding(false);
+  const sendIV = ivMode === 'type-1-compat' ? key : secret.subarray(16);
+  const send = createCipheriv('aes-128-cbc', key, sendIV).setAutoPadding(false);
   const receive = createDecipheriv('aes-128-cbc', key, key).setAutoPadding(false);
   function seal(value) {
     const pad = 16 - value.length % 16;

@@ -5,7 +5,7 @@ import { deferred, flush, loader } from './chat_loader.mjs';
 export const load = loader();
 const { createRouter } = load('../../../toolchain/packages/plugin-sdk/src/index.ts');
 const { MiPlayReceiver } = load('../src/receiver/miplay.ts');
-export const settings = { enabled: true, name: '测试妙播', target: '["a","d"]', address: '192.168.1.2', phone: '' };
+export const settings = { enabled: true, name: '测试妙播', target: '["a","d"]', address: '192.168.1.2', controlPort: 8899, speakerAddress: '', phone: '' };
 export const peer = '192.168.1.7';
 
 export function frame(op, body = '', seq = 0) {
@@ -21,8 +21,10 @@ export function frame(op, body = '', seq = 0) {
 export class Socket {
   sent = [];
   closed = false;
-  localAddr = settings.address + ':8899';
-  constructor(ip = peer) { this.remoteAddr = ip + ':45000'; }
+  constructor(ip = peer, port = settings.controlPort) {
+    this.localAddr = settings.address + ':' + port;
+    this.remoteAddr = ip + ':45000';
+  }
   onClose(fn) { this.end = fn; }
   onData(fn) { this.receive = bytes => fn(Buffer.from(bytes).toString('base64')); }
   async send(data) {
@@ -37,7 +39,10 @@ export class Pipe {
   writes = [];
   ready = deferred();
   events = [];
-  async write(data) { this.writes.push(data); }
+  async write(data, options) {
+    assert.deepEqual(options, { base64: true });
+    this.writes.push(Buffer.from(data, 'base64'));
+  }
   read(options) { assert.deepEqual(options, { base64: true }); return this.ready.promise; }
   emit(data) { this.ready.resolve(data?.toString('base64') ?? null); this.ready = deferred(); }
   async closeInput() { this.events.push('EOF'); this.emit(null); }
@@ -115,11 +120,18 @@ export async function fixture(t, stored) {
     log: { warn: line => warnings.push(line) },
   };
   globalThis.songloft = host;
+  const from = globalThis.__go_buffer_from, to = globalThis.__go_buffer_to_string;
+  globalThis.__go_buffer_from = (s, enc) => Buffer.from(s, enc).toString('hex');
+  globalThis.__go_buffer_to_string = (s, enc) => Buffer.from(s, 'hex').toString(enc);
   Object.defineProperty(globalThis, 'crypto', { value: { randomBytes }, configurable: true });
   const receiver = new MiPlayReceiver(configs, mina, players, (_, id) => calls.push(['invalidate', id]));
   t.after(async () => {
     await receiver.close();
     globalThis.songloft = original.host;
+    if (from) globalThis.__go_buffer_from = from;
+    else delete globalThis.__go_buffer_from;
+    if (to) globalThis.__go_buffer_to_string = to;
+    else delete globalThis.__go_buffer_to_string;
     if (original.crypto) Object.defineProperty(globalThis, 'crypto', original.crypto);
     else delete globalThis.crypto;
   });
@@ -143,12 +155,12 @@ export async function fixture(t, stored) {
     return { ...settings, target: '["group","g",""]' };
   }
   function accept(port, ip = peer) {
-    const socket = new Socket(ip);
+    const socket = new Socket(ip, port);
     listeners.get(port).accept(socket);
     return socket;
   }
-  async function phone() {
-    const socket = accept(8899);
+  async function phone(port = settings.controlPort) {
+    const socket = accept(port);
     await flush();
     const packet = socket.sent[0];
     assert.equal(packet.readUInt16BE(1), 0x28);

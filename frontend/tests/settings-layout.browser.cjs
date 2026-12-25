@@ -493,7 +493,7 @@ const categories = {
               miplay,
               miplay.upgrade
                 ? { inputs: 0, select: 0, upgrade: true }
-                : { inputs: 3, select: 1, upgrade: false },
+                : { inputs: 5, select: 1, upgrade: false },
             );
             fieldLayout = { dlna: rows, miplay, serverAddressGap: gap };
             await page.screenshot({
