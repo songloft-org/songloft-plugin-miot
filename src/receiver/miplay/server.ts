@@ -59,10 +59,7 @@ class Cast {
     this.control = new Control(socket, config.name, {
       open: port => { claim(); this.wfd.start(port); },
       readVolume: () => playback.readVolume(),
-      volume: value => {
-        if (!this.id) this.pendingVolume = value;
-        else void playback.setVolume(this.id, value);
-      },
+      volume: value => this.setVolume(value),
       end: e => { void this.close(e, e === undefined); },
     });
     this.encoder = new Encoder(data => this.publish(data, fail), fail);
@@ -74,6 +71,11 @@ class Cast {
     }, fail);
   }
 
+  private setVolume(value: number) {
+    if (!this.id) this.pendingVolume = value;
+    else void this.playback.setVolume(this.id, value, level => this.control.volumeChanged(level));
+  }
+
   private publish(data: string, fail: (e: unknown) => void) {
     if (this.closing && !this.id) return;
     const first = !this.id;
@@ -81,7 +83,7 @@ class Cast {
     this.bytes += this.streams.publish(this.id, data);
     if (first) {
       void this.playback.play(this.id).catch(fail);
-      if (this.pendingVolume !== undefined) void this.playback.setVolume(this.id, this.pendingVolume);
+      if (this.pendingVolume !== undefined) this.setVolume(this.pendingVolume);
     }
   }
 

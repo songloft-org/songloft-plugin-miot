@@ -54,9 +54,26 @@ for (const mode of ['type-2', 'type-1-compat']) {
     await socket.receive(frame(0, tx.seal(Buffer.from('wfd://' + peer + ':7236?mirrorMode=2')), 16));
     await flush();
     assert.equal((await h.request()).connected, true);
+    const start = socket.sent.length;
+    const { pipe } = await h.startMedia(socket, false);
+    pipe.emit(Buffer.of(1));
+    await flush();
+    await socket.receive(frame(12, tx.seal(Buffer.of(0, 0, 0, 100)), 17));
+    await flush();
+    await socket.receive(frame(26, tx.seal(Buffer.alloc(0)), 18));
+    const replies = [];
+    for (let data of socket.sent.slice(start)) {
+      while (data.length) {
+        const end = 9 + data.readUInt32BE(5);
+        replies.push([data.readUInt16BE(1), data.readUInt16BE(3), tx.open(data.subarray(9, end)).toString('hex')]);
+        data = data.subarray(end);
+      }
+    }
+    assert.deepEqual(replies.map(([op, seq]) => [op, seq]), [[34, 1], [34, 2], [13, 17], [34, 3], [27, 18]]);
+    assert.deepEqual(replies.slice(2).map(r => r[2]), ['', '06766f6c756d650700000064', '']);
     const corrupt = tx.seal(Buffer.alloc(0));
     corrupt[9] ^= 1;
-    await socket.receive(frame(26, corrupt, 17));
+    await socket.receive(frame(26, corrupt, 19));
     await flush();
     assert.match((await h.request()).error, /校验/);
     assert.ok(h.sockets.every(s => s.closed));

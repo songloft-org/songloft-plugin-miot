@@ -45,6 +45,7 @@ export class Control {
   private opened = false;
   private started = false;
   private closed = false;
+  private notifySequence = 0;
   private safety?: SafetyChannel;
   private writes = Promise.resolve();
 
@@ -90,12 +91,24 @@ export class Control {
     return frame(op, seq, this.safety ? this.safety.seal(body) : body);
   }
 
+  private notification(field: string, type: number, value: Uint8Array): Uint8Array {
+    this.notifySequence = this.notifySequence % 0xffff + 1;
+    return this.packet(0x22, this.notifySequence, concat(label(field), Uint8Array.of(type), value));
+  }
+
+  // SET_VOLUME_ACK only acknowledges receipt. HyperOS uses the type-7
+  // notification as the starting level for the next volume key press.
+  volumeChanged(value: number): void {
+    if (!this.opened || this.closed) return;
+    void this.write(this.notification('volume', 7, u32(value))).catch(this.hooks.end);
+  }
+
   mediaStarted(): Promise<void> {
     if (this.started || !this.opened || this.closed) return Promise.resolve();
     this.started = true;
     return this.write(concat(
-      this.packet(0x22, 1, concat(label('first-audiopcm'), Uint8Array.of(3, 1))),
-      this.packet(0x22, 2, concat(label('state'), Uint8Array.of(3, 2))),
+      this.notification('first-audiopcm', 3, Uint8Array.of(1)),
+      this.notification('state', 3, Uint8Array.of(2)),
     ));
   }
 
