@@ -1,5 +1,8 @@
 type Transcode = Awaited<ReturnType<typeof songloft.transcode.openStream>>;
 export const PRESET = 'mp3-192k';
+// DRAIN_TIMEOUT_MS bounds the wait after EOF. A host encoder that never settles
+// would otherwise hang shutdown and keep the plugin worker busy.
+const DRAIN_TIMEOUT_MS = 8000;
 export const openEncoder = () => songloft.transcode.openStream({
   input: { format: 'mpegts', codec: 'aac' }, output: { preset: PRESET },
 });
@@ -54,7 +57,18 @@ export class Encoder {
     try {
       if (drain) {
         await stream.closeInput();
-        await this.output; // result() must precede cancel() on normal EOF.
+        // result() must precede cancel() on normal EOF.
+        const output = this.output;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const drained = await Promise.race([
+            (output ?? Promise.resolve()).then(() => true),
+            new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), DRAIN_TIMEOUT_MS); }),
+          ]);
+          if (!drained) throw new Error('宿主转码未在限时内收尾');
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       }
     } finally { await stream.cancel(); }
   }

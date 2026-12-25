@@ -9,6 +9,11 @@ import { Streams } from './stream';
 import { WFD } from './wfd';
 import { cleanup, CONTROL_PORT, message, warn, type Listener, type ReceiverOptions, type Socket } from './wire';
 
+// MAX_PENDING_CASTS caps unauthenticated connections. The host allows eight TCP
+// sockets per plugin, counting dialing and connected ones alike, and WFD needs
+// three outbound connections. Idle LAN peers must not starve a real cast.
+const MAX_PENDING_CASTS = 2;
+
 export function unavailable(): string {
   return typeof songloft.net?.tcpListen === 'function' && typeof songloft.net?.interfaces === 'function' &&
     typeof songloft.transcode?.openStream === 'function' && typeof songloft.plugin?.getNetworkAddresses === 'function'
@@ -144,7 +149,10 @@ export class MiPlayServer {
 
   private accept(socket: Socket): void {
     const ip = peerIP(socket.remoteAddr);
-    if (this.closed || this.active || !isAllowedPeer(ip, []) || (this.config.phone && ip !== this.config.phone)) {
+    // Unauthenticated casts only get a small share of the host TCP quota; the
+    // control channel stays unauthenticated for up to 15 s.
+    if (this.closed || this.active || this.peers.size >= MAX_PENDING_CASTS ||
+        !isAllowedPeer(ip, []) || (this.config.phone && ip !== this.config.phone)) {
       void socket.close().catch(warn);
       return;
     }
