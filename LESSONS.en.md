@@ -10,6 +10,11 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Exercise MiPlay handoff and streaming responses on a real host
+
+- [songloft-org/songloft-plugin-miot#173](https://github.com/songloft-org/songloft-plugin-miot/issues/173) introduced a second casting source. Baseline `56cd487` replaced the release callback while the old source could still issue commands. `3080c6f` revokes the old owner and drains in-flight operations before handoff. Check the transition in `player_failures` and match volume and stop commands to the current stream. Seen 1× (2026-12-25).
+- On songloft-org/songloft `856f258`, returning immediately after creating a response could beat the asynchronous open and resulted in HTTP 503. `3080c6f` waits only for header acknowledgement, then returns the handle and writes audio independently. Test pending opens and slow readers in `miplay_stream`. Eight HTTP readers received identical decodable MP3 in integration testing. That does not verify audible speaker output.
+
 ### Cover scheduled playback when testing startup index retries
 
 - The log attached to [songloft-org/songloft#644](https://github.com/songloft-org/songloft/issues/644) recorded an `interrupted` index refresh. On plugin baseline `0c2abfd`, startup attempted one refresh, and scheduled playback failed immediately while the index was unavailable. The index reads songs and playlists through the host bridge. Speaker account token refresh is a separate flow, and the timing in the log does not establish a causal link.
