@@ -10,6 +10,11 @@
 
 ## 条目
 
+### 妙播按键要同时检查手机发令和音量回传
+
+- [songloft-org/songloft-plugin-miot#173](https://github.com/songloft-org/songloft-plugin-miot/issues/173) 后续真机验证。基线 `e94ce2e` 上，Redmi K70 Pro 的妙播面板缓存 5%，多次按加重复请求 11%，按减重复请求 0%。`SET_VOLUME_ACK` 只确认收到请求。修复 `ac1de90` 在当前会话的最新请求得到全部成员确认后，用 `NOTIFY` 回传类型 7 的 `volume`。Seen 1× (2026-12-26)。
+- 用 `miplay_receiver` 和 `miplay_protocol` 覆盖延迟确认、过期请求、分组部分失败和两种认证模式。在 HyperOS 3.0.302.0、ARMv7 宿主 `8d34b7f` 和小爱音箱 Play 上，面板内按两次减、两次加，手机缓存依次从 32% 变为 26%、20%、26%、32%，音箱最终回读 32%。面板外先检查手机是否发出 `SET_VOLUME`。其他本机音源活跃时，系统可能把按键交回手机。
+
 ### 妙播接管与流式响应要在真实宿主上验证
 
 - [songloft-org/songloft-plugin-miot#173](https://github.com/songloft-org/songloft-plugin-miot/issues/173) 引入第二个投放源。基线 `56cd487` 直接替换释放回调，旧源仍可向音箱发指令。`3080c6f` 先撤销旧源，再等待在途控制结束。用 `player_failures` 验证交接，音量与停止指令要匹配当前会话。Seen 1× (2026-12-25)。

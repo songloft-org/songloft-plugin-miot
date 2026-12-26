@@ -116,7 +116,7 @@ export class MiPlayPlayback {
     });
   }
 
-  setVolume(stream: string, value: number): Promise<void> {
+  setVolume(stream: string, value: number, confirmed: (level: number) => void): Promise<void> {
     if (!stream || this.stream !== stream) return this.queue;
     const request = ++this.volumeRequest;
     return this.enqueue(async () => {
@@ -129,6 +129,7 @@ export class MiPlayPlayback {
       if (!results.every(r => r.status === 'fulfilled' && r.value)) throw new Error('部分音箱未确认音量调整');
       this.volume = value;
       this.error = '';
+      if (request === this.volumeRequest) confirmed(value);
     });
   }
 

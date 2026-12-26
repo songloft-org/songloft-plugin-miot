@@ -7,6 +7,10 @@ const key = 'miplay_receiver_config';
 const mute = frame(12, Buffer.alloc(4));
 const off = { enabled: false };
 
+function volumeChanged(value, sequence) {
+  return frame(0x22, Buffer.from([6, ...Buffer.from('volume'), 7, 0, 0, 0, value]), sequence);
+}
+
 function advertisedApp(datagram) {
   const bytes = Buffer.from(datagram[2], 'latin1');
   const index = bytes.indexOf('appsData=');
@@ -204,6 +208,7 @@ test('WFD uses one live transcode, dispatches only after MP3, preserves zero vol
   const url = h.calls[1][2];
   assert.match(url, /^http:\/\/192\.168\.1\.2:58091\/music\/api\/v1\/jsplugin\/miot\/miplay\/live\/[0-9a-f]{40}\.mp3$/);
   assert.deepEqual(h.calls, [['invalidate', 'd'], ['play', 1, url], ['volume', 'd', 0]]);
+  assert.deepEqual(phone.sent.filter(p => p.includes('volume')), [volumeChanged(0, 3)]);
   const state = await h.request();
   assert.ok(state.dispatched && state.connected && !state.readers);
   assert.equal(state.volume, 0);
@@ -215,6 +220,62 @@ test('WFD uses one live transcode, dispatches only after MP3, preserves zero vol
   assert.ok(h.sockets.every(s => s.closed));
   assert.equal(h.receiver.busyReason(), '');
   assert.ok(!(await h.request()).connected);
+});
+
+test('volume ACK is immediate, but phone volume advances only after the speaker confirms the change', async t => {
+  const h = await fixture(t, settings);
+  const { phone, pipe } = await h.cast();
+  pipe.emit(Buffer.of(1));
+  await flush();
+  const applied = deferred();
+  h.mina.setVolume = () => applied.promise;
+  const start = phone.sent.length;
+  await phone.receive(frame(12, Buffer.of(0, 0, 0, 11), 70));
+  await phone.receive(frame(26, '', 71));
+  assert.deepEqual(phone.sent.slice(start), [frame(13, '', 70), frame(27, '', 71)]);
+  applied.resolve(true);
+  await flush();
+  assert.deepEqual(phone.sent.slice(start + 2), [volumeChanged(11, 3)]);
+  await phone.receive(frame(12, Buffer.of(0, 0, 0, 0, 17), 72));
+  await flush();
+  assert.deepEqual(phone.sent.slice(start + 3), [frame(13, '', 72), volumeChanged(17, 4)]);
+});
+
+test('no volume notification for unclaimed, superseded, partially applied or revoked changes', async t => {
+  const h = await fixture(t);
+  await h.request('PUT', h.group());
+  const idle = await h.phone();
+  await idle.receive(mute);
+  assert.deepEqual(idle.sent.at(-1), frame(13));
+  assert.equal(h.calls.length, 0);
+  const { phone, pipe } = await h.cast();
+  pipe.emit(Buffer.of(1));
+  await flush();
+  const first = deferred();
+  h.mina.setVolume = () => first.promise;
+  await phone.receive(frame(12, Buffer.of(0, 0, 0, 20), 10));
+  await flush();
+  await phone.receive(frame(12, Buffer.of(0, 0, 0, 26), 11));
+  first.resolve(true);
+  await flush();
+  const notifications = () => phone.sent.filter(p => p.includes('volume'));
+  assert.deepEqual(notifications(), [volumeChanged(26, 3)]);
+  h.mina.setVolume = async (_, id) => id !== 'd2';
+  await phone.receive(mute);
+  await flush();
+  const state = await h.request();
+  assert.match(state.error, /未确认音量/);
+  assert.equal(state.volume, 26);
+  assert.deepEqual(notifications(), [volumeChanged(26, 3)]);
+  const last = deferred();
+  h.mina.setVolume = () => last.promise;
+  await phone.receive(mute);
+  await flush();
+  h.owner.endExternalPlayback();
+  last.resolve(true);
+  await flush();
+  assert.ok(phone.closed);
+  assert.deepEqual(notifications(), [volumeChanged(26, 3)]);
 });
 
 test('a failed lookup releases the cast and a replacement waits for speaker acknowledgement', async t => {

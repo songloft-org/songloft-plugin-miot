@@ -176,6 +176,9 @@ export async function fixture(t, stored) {
   async function cast(expectMedia = true) {
     const socket = await phone();
     await socket.receive(Buffer.concat([frame(0x40, '{}'), frame(0, 'wfd://' + peer + ':7236?mirrorMode=2\0')]));
+    return startMedia(socket, expectMedia);
+  }
+  async function startMedia(socket, expectMedia) {
     await flush();
     const [rtsp, , media] = sockets.slice(-3);
     const msg = (method, seq, body = '', header = '') => [
@@ -201,5 +204,5 @@ export async function fixture(t, stored) {
     return { phone: socket, pipe: pipes.at(-1), media };
   }
   return { receiver, owner, players, calls, sockets, devices, groups, commands, host, mina, warnings,
-    group, request, listeners, datagrams, values, accept, phone, cast, pipes };
+    group, request, listeners, datagrams, values, accept, phone, cast, startMedia, pipes };
 }
