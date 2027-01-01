@@ -6,6 +6,7 @@
 // 本协调器只负责「不经 PlaylistManager 的设备级操作」的分组同步：
 //   - 音量（/mina/volume、语音调音量、定时任务音量）
 //   - 临时单曲 URL 播放（/mina/play-url、语音在线搜索的直链推送）
+//   - 设备级播放控制（/mina/pause、/mina/resume、/mina/stop）
 // 以及给定时任务提供「同组成员去重」的查询（避免同组设备被重复下发）。
 
 /// <reference types="@songloft/plugin-sdk" />
@@ -75,6 +76,46 @@ export class GroupCoordinator {
     await this.forEachFollower(accountId, deviceId, 'setVolume', async (m) => {
       await this.minaService.setVolume(m.account_id, m.device_id, volume);
     });
+  }
+
+  /** 对每个 follower 执行播放控制，返回成功受理的成员列表。 */
+  private async fanOutControl(
+    accountId: string,
+    deviceId: string,
+    label: string,
+    fn: (m: DeviceTargetRef) => Promise<boolean>,
+  ): Promise<DeviceTargetRef[]> {
+    const succeeded: DeviceTargetRef[] = [];
+    await this.forEachFollower(accountId, deviceId, label, async (m) => {
+      const ok = await fn(m);
+      if (ok) {
+        succeeded.push(m);
+      } else {
+        songloft.log.warn(`[GroupCoordinator] fanOut ${label} rejected for ${m.account_id}:${m.device_id}`);
+      }
+    });
+    return succeeded;
+  }
+
+  /** 暂停组内其他成员（直接设备控制不经 PlaylistManager，需在此 fan-out）。 */
+  async fanOutPause(accountId: string, deviceId: string): Promise<DeviceTargetRef[]> {
+    return this.fanOutControl(accountId, deviceId, 'pause', (m) =>
+      this.minaService.pausePlay(m.account_id, m.device_id),
+    );
+  }
+
+  /** 恢复组内其他成员播放（直接设备控制不经 PlaylistManager，需在此 fan-out）。 */
+  async fanOutResume(accountId: string, deviceId: string): Promise<DeviceTargetRef[]> {
+    return this.fanOutControl(accountId, deviceId, 'resume', (m) =>
+      this.minaService.resumePlay(m.account_id, m.device_id),
+    );
+  }
+
+  /** 停止组内其他成员播放（直接设备控制不经 PlaylistManager，需在此 fan-out）。 */
+  async fanOutStop(accountId: string, deviceId: string): Promise<DeviceTargetRef[]> {
+    return this.fanOutControl(accountId, deviceId, 'stop', (m) =>
+      this.minaService.stopPlay(m.account_id, m.device_id),
+    );
   }
 
   /** 临时 URL 也先准备全组再统一起播；保留主设备成功作为调用方的成功判据。 */

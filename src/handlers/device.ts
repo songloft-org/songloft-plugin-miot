@@ -203,6 +203,10 @@ export function registerDeviceHandlers(
         return jsonResponse({ success: false, error: 'failed to pause' });
       }
       updateDeviceStatusCache(account_id, device_id, { state: 'paused' });
+      const followers = await groupCoordinator.fanOutPause(account_id, device_id);
+      for (const m of followers) {
+        updateDeviceStatusCache(m.account_id, m.device_id, { state: 'paused' });
+      }
       return jsonResponse({ success: true, data: { message: 'paused' } });
     } catch (e: any) {
       return jsonResponse({ success: false, error: e.message || String(e) });
@@ -225,6 +229,10 @@ export function registerDeviceHandlers(
         return jsonResponse({ success: false, error: 'failed to resume' });
       }
       updateDeviceStatusCache(account_id, device_id, { state: 'playing' });
+      const followers = await groupCoordinator.fanOutResume(account_id, device_id);
+      for (const m of followers) {
+        updateDeviceStatusCache(m.account_id, m.device_id, { state: 'playing' });
+      }
       return jsonResponse({ success: true, data: { message: 'resumed' } });
     } catch (e: any) {
       return jsonResponse({ success: false, error: e.message || String(e) });
@@ -247,6 +255,10 @@ export function registerDeviceHandlers(
         return jsonResponse({ success: false, error: 'failed to stop' });
       }
       updateDeviceStatusCache(account_id, device_id, { state: 'stopped', position: 0 });
+      const followers = await groupCoordinator.fanOutStop(account_id, device_id);
+      for (const m of followers) {
+        updateDeviceStatusCache(m.account_id, m.device_id, { state: 'stopped', position: 0 });
+      }
       return jsonResponse({ success: true, data: { message: 'stopped' } });
     } catch (e: any) {
       return jsonResponse({ success: false, error: e.message || String(e) });
