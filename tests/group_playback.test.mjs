@@ -17,6 +17,7 @@ const { PlaylistManager } = load('../src/player/manager.ts');
 const { GroupCoordinator } = load('../src/group/coordinator.ts');
 const { OnlineSearcher } = load('../src/voicecmd/online_searcher.ts');
 const { registerDeviceHandlers } = load('../src/handlers/device.ts');
+const { getDeviceStatusCache, updateDeviceStatusCache } = load('../src/handlers/playlist.ts');
 const targets = [
   { account_id: 'account', device_id: 'LX06' },
   { account_id: 'account', device_id: 'OH2P' },
@@ -261,6 +262,85 @@ test('HTTP temporary URL handler uses one group playback operation', async () =>
     const result = await routes.get('/mina/play-url')({ body: JSON.stringify({ account_id: 'account', device_id: 'LX06', url }) });
     assert.equal(JSON.parse(result.body).success, true);
     assert.deepEqual(h.requests.filter(isPlay).map(r => r.device), ['LX06', 'OH2P']);
+  });
+});
+
+for (const spec of [
+  { route: '/mina/pause', expectedActions: ['pause', 'pause'], expectedState: 'paused' },
+  { route: '/mina/resume', expectedActions: ['play', 'play'], expectedState: 'playing' },
+  { route: '/mina/stop', expectedActions: ['pause', 'stop', 'pause', 'stop'], expectedState: 'stopped', expectedPosition: 0 },
+]) {
+  test(`HTTP ${spec.route} fans out to group followers and updates caches`, async () => {
+    await fixture(async h => {
+      updateDeviceStatusCache('account', 'LX06', { state: 'playing', position: 30, volume: 40 });
+      updateDeviceStatusCache('account', 'OH2P', { state: 'playing', position: 30, volume: 40 });
+      const routes = new Map();
+      registerDeviceHandlers({ get() { }, post: (path, handler) => routes.set(path, handler) }, h.service, {}, {}, h.group);
+      const result = await routes.get(spec.route)({ body: JSON.stringify({ account_id: 'account', device_id: 'LX06' }) });
+      assert.equal(JSON.parse(result.body).success, true);
+      assert.deepEqual(h.requests.map(r => r.device).sort(), spec.route === '/mina/stop' ? ['LX06', 'LX06', 'OH2P', 'OH2P'] : ['LX06', 'OH2P']);
+      assert.deepEqual(actions(h.requests), spec.expectedActions);
+      for (const dev of ['LX06', 'OH2P']) {
+        assert.equal(getDeviceStatusCache('account', dev).state, spec.expectedState);
+        if (spec.expectedPosition !== undefined) {
+          assert.equal(getDeviceStatusCache('account', dev).position, spec.expectedPosition);
+        }
+      }
+    });
+  });
+}
+
+for (const spec of [
+  { route: '/mina/pause', method: 'pausePlay', expectedState: 'paused' },
+  { route: '/mina/resume', method: 'resumePlay', expectedState: 'playing' },
+  { route: '/mina/stop', method: 'stopPlay', expectedState: 'stopped' },
+]) {
+  test(`HTTP ${spec.route} succeeds when a follower fails or throws and skips updating failed follower cache`, async () => {
+    await fixture(async h => {
+      for (const failure of ['reject', 'throw']) {
+        h.requests.length = 0;
+        h.logs.length = 0;
+        updateDeviceStatusCache('account', 'LX06', { state: 'idle', position: 10 });
+        updateDeviceStatusCache('account', 'OH2P', { state: 'idle', position: 10 });
+        const orig = h.service[spec.method].bind(h.service);
+        h.service[spec.method] = async (acc, dev) => {
+          if (dev === 'OH2P') {
+            if (failure === 'throw') throw new Error('follower offline');
+            return false;
+          }
+          return orig(acc, dev);
+        };
+        const routes = new Map();
+        registerDeviceHandlers({ get() { }, post: (path, handler) => routes.set(path, handler) }, h.service, {}, {}, h.group);
+        const result = await routes.get(spec.route)({ body: JSON.stringify({ account_id: 'account', device_id: 'LX06' }) });
+        assert.equal(JSON.parse(result.body).success, true);
+        assert.equal(getDeviceStatusCache('account', 'LX06').state, spec.expectedState);
+        assert.equal(getDeviceStatusCache('account', 'OH2P').state, 'idle');
+        assert.ok(h.logs.some(line => line.includes('[GroupCoordinator] fanOut')));
+        h.service[spec.method] = orig;
+      }
+    });
+  });
+
+  test(`HTTP ${spec.route} does not fan out when the lead device fails`, async () => {
+    await fixture(async h => {
+      h.setFetch(r => r.device === 'LX06' && r.action !== 'pause' ? response({ code: 0, data: { code: 1 } }) : r.device === 'LX06' && spec.route === '/mina/pause' ? response({ code: 0, data: { code: 1 } }) : response());
+      const routes = new Map();
+      registerDeviceHandlers({ get() { }, post: (path, handler) => routes.set(path, handler) }, h.service, {}, {}, h.group);
+      const result = await routes.get(spec.route)({ body: JSON.stringify({ account_id: 'account', device_id: 'LX06' }) });
+      assert.equal(JSON.parse(result.body).success, false);
+      assert.equal(h.requests.some(r => r.device === 'OH2P'), false);
+    });
+  });
+}
+
+test('group control fan-out works cleanly with no group members', async () => {
+  await fixture(async h => {
+    h.configs.findDeviceGroup = async () => null;
+    assert.deepEqual(await h.group.fanOutPause('account', 'LX06'), []);
+    assert.deepEqual(await h.group.fanOutResume('account', 'LX06'), []);
+    assert.deepEqual(await h.group.fanOutStop('account', 'LX06'), []);
+    assert.deepEqual(h.requests, []);
   });
 });
 
