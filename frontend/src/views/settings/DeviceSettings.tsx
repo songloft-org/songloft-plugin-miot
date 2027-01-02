@@ -18,6 +18,7 @@ import SlDisclosure from "../../ui/SlDisclosure.tsx";
 import DLNAReceiverSettings from "./DLNAReceiverSettings.tsx";
 import MiPlaySettings from "./MiPlaySettings.tsx";
 import { del, postEnvelope } from "../../api";
+import { getServerHostStatus } from "../../../../src/utils/server_host";
 import { serverUrl, openExternal, navigation } from "../../runtime";
 import {
   deviceId,
@@ -147,14 +148,9 @@ const pageState = {
         return;
       }
       await saveConfig({ server_host: host });
-      state.config.server_host_status =
-        host.includes("localhost") || host.includes("127.0.0.1")
-          ? "loopback"
-          : "ok";
     }
     async function autoFill() {
       const origin = serverUrl();
-      console.log("[autoFill] browser origin:", origin);
       if (!origin || origin === "null") {
         console.warn("[autoFill] cannot detect browser origin");
         notify("未检测到浏览器地址", "warning");
@@ -164,19 +160,13 @@ const pageState = {
       const suggested = Array.isArray(state.config.suggested_addresses)
         ? state.config.suggested_addresses
         : [];
-      console.log("[autoFill] suggested addresses:", suggested);
       if (suggested.includes(origin)) {
         serverChoice.value = origin;
       } else {
         serverChoice.value = "__custom__";
       }
       customHost.value = origin;
-      const isLoopback =
-        origin.includes("localhost") ||
-        origin.includes("127.0.0.1") ||
-        origin.includes("::1") ||
-        origin.includes("[::1]");
-      if (isLoopback) {
+      if (getServerHostStatus(origin) === "loopback") {
         notify(
           "已填入浏览器地址，但 localhost/127.0.0.1 仅限本机调试，音箱无法访问",
           "warning",

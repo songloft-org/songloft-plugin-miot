@@ -75,6 +75,7 @@ async function withStatus(run) {
   Date.now = () => now;
   globalThis.songloft = { log: { info() { }, warn() { }, error() { } } };
   const handlers = loadSource('../src/handlers/playlist.ts', {
+    '../utils/server_host': loadSource('../src/utils/server_host.ts', {}),
     '@songloft/plugin-sdk': {},
     '../player/manager': {},
     '../config/manager': {},
@@ -503,5 +504,35 @@ test('hourly waiting keeps the saved song position even when cached broadcast pr
     const status = await h.resolve();
     assert.equal(status.position, 20);
     assert.deepEqual(h.resets, []);
+  });
+});
+
+test('speaker address handling covers ports, path prefixes, IPv6 and absent addresses', () => {
+  const { getServerHostStatus } = loadSource('../src/utils/server_host.ts', {});
+  for (const host of ['', undefined, '  ', 'http://']) assert.equal(getServerHostStatus(host), 'empty');
+  for (const host of ['http://localhost:58091/base/', 'LOCALHOST:123', 'http://[::1]:58091', '::1', 'https://127.0.0.2:3/path', '0:0:0:0:0:0:0:1']) {
+    assert.equal(getServerHostStatus(host), 'loopback', host);
+  }
+  for (const host of ['https://host.test:58091/base', 'http://[fd00::1]:58091', '192.168.2.3:58091', 'https://localhost.example']) {
+    assert.equal(getServerHostStatus(host), 'ok', host);
+  }
+});
+
+test('device notifications track real sample changes without firing on every progress read', async () => {
+  await withStatus(async ({ refresh, advance, setSample, handlers, calls }) => {
+    let changes = 0;
+    songloft.mediaPlayers = { notifyChanged: async () => { changes++; } };
+    await refresh();
+    assert.equal(changes, 1);
+    advance(5100);
+    handlers.updateDeviceStatusCache('account', 'speaker', { position: 10 });
+    setSample({ status: 1, volume: 40, play_song_detail: { position: 10100 } });
+    await refresh();
+    assert.equal(calls(), 2, 'optimistic writes cannot keep a stale device online');
+    assert.equal(changes, 1);
+    advance(5100);
+    setSample({ status: 1, volume: 0, play_song_detail: { position: 15200 } });
+    await refresh();
+    assert.equal(changes, 2);
   });
 });

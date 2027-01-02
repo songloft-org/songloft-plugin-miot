@@ -53,7 +53,10 @@ const http = {
   getHostBaseUrl: () => 'http://speaker.test',
   callHostAPI: async () => ({}),
 };
-const urls = loadSource('../src/player/url_builder.ts', { '../utils/http': http });
+const urls = loadSource('../src/player/url_builder.ts', {
+  '../utils/http': http,
+  '../utils/server_host': loadSource('../src/utils/server_host.ts', {}),
+});
 const deviceState = loadSource('../src/playback/device_state.ts', {});
 const minaConstants = loadSource('../src/mina/constants.ts', { '../data/tts-commands.json': {} });
 const { MinaHTTPClient } = loadSource('../src/mina/client.ts', {
@@ -73,6 +76,7 @@ const players = loadSource('../src/player/manager.ts', {
 });
 const { PlaylistManager, PlaylistManagerMap, UNPLAYABLE_SONG_TTL_MS } = players;
 const { registerPlaylistHandlers, resolvePlayerStatus, updateDeviceStatusCache } = loadSource('../src/handlers/playlist.ts', {
+  '../utils/server_host': loadSource('../src/utils/server_host.ts', {}),
   '@songloft/plugin-sdk': {
     jsonResponse: value => value,
     parseQuery: query => Object.fromEntries(new URLSearchParams(query)),
@@ -4008,6 +4012,7 @@ test('only one recovery is attempted per manager in the same hourly window', asy
 });
 
 const { registerConfigHandlers } = loadSource('../src/handlers/config.ts', {
+  '../utils/server_host': loadSource('../src/utils/server_host.ts', {}),
   '../utils/ai_headers': loadSource('../src/utils/ai_headers.ts', {}),
   '../config/lyric-display': loadSource('../src/config/lyric-display.ts', {}),
   '@songloft/plugin-sdk': { jsonResponse: (value, status = 200) => ({ ...value, status }) },

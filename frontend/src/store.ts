@@ -1,5 +1,6 @@
 import { onPush } from "@songloft/lynx-plugin-sdk";
 import { PluginSocket as WebSocket } from "./socket";
+import { getServerHostStatus } from "../../src/utils/server_host";
 import type { ChatStatus } from "../../src/chat/types";
 import { computed, reactive } from "@vue/reactivity";
 import { del, get, messageOf, pluginWebSocketUrl, post, query } from "./api";
@@ -416,14 +417,7 @@ export function saveConfig(patch: Partial<MiotConfig>): Promise<void> {
           nextPatch.server_host !== undefined &&
           state.config.server_host === nextPatch.server_host
         ) {
-          const host = nextPatch.server_host.trim();
-          state.config.server_host_status = !host
-            ? "empty"
-            : /^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::|\/|$)/i.test(
-                  host,
-                )
-              ? "loopback"
-              : "ok";
+          state.config.server_host_status = getServerHostStatus(nextPatch.server_host);
         }
         savedConfig = JSON.stringify({
           ...JSON.parse(savedConfig || "{}"),

@@ -52,6 +52,12 @@ The Node 22 type-stripping flag is required for tests that import TS directly. B
 - Favorite synchronization uses the public `invokeHost('favorite', 'refresh', {songId, isFavorited})`; leave transport differences between native WebView and Web/iframe to the SDK/host.
 - **"Pull everything and filter in JS" must not be the default.** When the host already exposes a filtered or lightweight endpoint, use it: to test whether a song exists locally use `?keyword=` (it LIKEs title/artist/album/tags/credited artists, narrowing to dozens of rows) instead of dragging 100k songs into the QuickJS heap for a `find`; to test "is this song favorited" use `GET /playlists/{id}/song-ids` (an id array) instead of `getSongs` on the whole favorites playlist. Any newly used host endpoint needs a liveness probe plus a fallback — older hosts return 404. `exclude_playlist_labels=none` and explicit `type` filters follow the same principle (only take what is usable), and the filter scope must match the path that goes through the SDK bridge during indexing.
 
+## Playback devices
+
+- Register with the SDK's `registerMediaPlayerProvider`. See [Playback devices](docs/en/media-players.md) for setup and troubleshooting. Advertise one target per group. Check ownership and managed membership when listing, starting, controlling and reading queues.
+- Fence requests with the session and queue revision from `getQueueIdentity()`. Preserve the queue identity across track changes, pauses and timer adjustments. Check sessions across async loads and verify the queue again after persistence. Keep measured availability independent of optimistic state updates.
+- For songloft-org/songloft#16, cover membership changes, duplicates, ownership changes, loopback addresses, stale observations and seeking while paused in `media_players`, `media_playback`, `player_status` and `player_failures`. Check SDK integration, stream URLs, Range and subpaths on the real host.
+
 ## Plugin conventions for server playback APIs
 
 - To transcode a station to MP3, send `/play.mp3` directly to the speaker with `access_token` as the sole query parameter. This feature requires a host that provides the route and handles reconnection.

@@ -360,7 +360,7 @@ export function normalizePlayMode(mode: unknown, fallback: PlayMode = 'order'): 
 // ===== 歌曲类型 =====
 
 /** 歌曲信息（从宿主API返回） */
-interface Song {
+export interface Song {
   id: number;
   type: string;       // "local" | "remote" | "radio"
   title: string;
@@ -406,6 +406,24 @@ export class PlaylistManager {
   private playMode: PlayMode = 'order';
   private playlistId: number = 0;
   private songs: Song[] = [];
+  // A transport revision also changes on pause and timer rescheduling. A public
+  // session instead identifies one queue across all of its track changes.
+  private queueSession = '';
+  private queueRevision = 0;
+
+  private replaceQueue(songs: Song[]): void {
+    this.songs = songs;
+    this.queueSession = PLAY_SESSION_PREFIX + '-q' + ++nextPlaySession;
+    this.queueRevision = 1;
+  }
+
+  getQueueIdentity() {
+    return { session_id: this.queueSession, revision: this.queueRevision };
+  }
+
+  private notifyPlayerChanged(): void {
+    void songloft.mediaPlayers?.notifyChanged?.().catch(() => {});
+  }
   private currentIndex: number = 0;
   private checkTimer: any = null;       // 定时器ID（基于歌曲时长的切歌定时器）
   private checkTimerDeadlineMs: number = 0; // 尾部校准只提前结束校验，不推迟已有兜底
@@ -631,6 +649,7 @@ export class PlaylistManager {
   }
 
   private async startPlaylist(playlistId: number, options: {
+    beforeReplace?: () => void;
     startIndex?: number;
     songId?: number;
     mode?: PlayMode;
@@ -639,10 +658,7 @@ export class PlaylistManager {
     isCurrent?: () => boolean;
   }): Promise<boolean> {
     if (options.isCurrent?.() === false) return false;
-    this.endExternalPlayback();
-    this.stopCheckTimer();
-    this.state = 'idle';
-    this.playStartTimeMs = 0;
+    if (!options.beforeReplace) this.preparePlaylistLoad();
     this._lastLoadNotFound = false;
 
     const generation = this.checkTimerGeneration;
@@ -658,7 +674,12 @@ export class PlaylistManager {
     const { songs } = queue;
     const fallbackIndex = options.startIndex ?? 0;
     const songIndex = options.songId === undefined ? -1 : songs.findIndex(song => song.id === options.songId);
-    this.songs = songs;
+    if (options.beforeReplace) {
+      if (options.songId !== undefined && songIndex < 0) return false;
+      options.beforeReplace();
+      this.preparePlaylistLoad();
+    }
+    this.replaceQueue(songs);
     this.totalSongs = songs.length;
     this.playlistId = playlistId;
     // 真歌单按宿主歌单 id 落库；「全部歌曲」是插件内部虚拟 id，宿主没有对应上下文，
@@ -676,12 +697,33 @@ export class PlaylistManager {
     this.randomPlayed = new Set();
     this.clearPendingNextIndex();
 
-    const ok = await this.playCurrent({ seekSeconds: options.seekSeconds, isCurrent: options.isCurrent });
+    const seekSeconds = options.beforeReplace ? this.deviceSeekPosition(options.seekSeconds) : options.seekSeconds;
+    const ok = await this.playCurrent({ seekSeconds, isCurrent: options.isCurrent });
     if (!ok || !this.isPlaying() || this.songs !== songs) return false;
 
     await this.persistState(true);
+    if (this.songs !== songs || options.isCurrent?.() === false || !this.isPlaying()) return false;
     songloft.log.info(`[PlaylistManager] Playlist started id=${playlistId} index=${this.currentIndex} mode=${this.playMode} total=${songs.length}`);
     return true;
+  }
+
+  private preparePlaylistLoad(): void {
+    this.endExternalPlayback();
+    this.stopCheckTimer();
+    this.state = 'idle';
+    this.playStartTimeMs = 0;
+  }
+
+  deviceSeekPosition(seconds = 0): number {
+    const song = this.getCurrentSong();
+    if (!song || song.type === 'radio' || song.is_live || !(song.duration > 0)) return 0;
+    return Math.max(0, Math.min(Math.floor(seconds), Math.ceil(song.duration - 3) - 1));
+  }
+
+  async playDevicePlaylist(playlistId: number, options: {
+    songId?: number; mode?: PlayMode; seekSeconds?: number; isCurrent: () => boolean; beforeReplace: () => void;
+  }): Promise<boolean> {
+    return this.startPlaylist(playlistId, options);
   }
 
   private async resolvePlaylistPlayMode(playlistId: number, audiobook: boolean): Promise<PlayMode> {
@@ -702,6 +744,14 @@ export class PlaylistManager {
    * @param artistQuery - 歌手搜索词，用于重启后恢复
    */
   async playWithSongs(songs: Song[], startIndex: number, mode: PlayMode, label?: string, artistQuery?: string, isCurrent?: () => boolean, exactArtist?: boolean, artistCredit?: string): Promise<boolean> {
+    return this.playTemporaryQueue(songs, { startIndex, mode, label, artistQuery, isCurrent, exactArtist, artistCredit });
+  }
+
+  async playTemporaryQueue(songs: Song[], options: {
+    startIndex: number; mode: PlayMode; label?: string; artistQuery?: string; isCurrent?: () => boolean;
+    exactArtist?: boolean; artistCredit?: string; seekSeconds?: number;
+  }): Promise<boolean> {
+    const { startIndex, mode, label, artistQuery, isCurrent, exactArtist, artistCredit } = options;
     if (isCurrent?.() === false) return false;
     this.endExternalPlayback();
     this.stopCheckTimer();
@@ -715,7 +765,7 @@ export class PlaylistManager {
       return false;
     }
 
-    this.songs = songs;
+    this.replaceQueue(songs);
     this.totalSongs = songs.length;
     this.playlistId = this.tempId;
     // 歌手口令按搜索词作 context_key；调用方给了更规范的署名则优先用它。
@@ -734,13 +784,14 @@ export class PlaylistManager {
     this.randomPlayed = new Set();
     this.clearPendingNextIndex();
 
-    const ok = await this.playCurrent({ isCurrent: isCurrent });
-    if (!ok) {
+    const ok = await this.playCurrent({ isCurrent, seekSeconds: this.deviceSeekPosition(options.seekSeconds) });
+    if (!ok || this.songs !== songs || isCurrent?.() === false) {
       songloft.log.error('[PlaylistManager] playWithSongs: failed to play current song');
       return false;
     }
 
     await this.persistState();
+    if (this.songs !== songs || isCurrent?.() === false || !this.isPlaying()) return false;
     songloft.log.info(`[PlaylistManager] playWithSongs started id=${this.playlistId} label="${this.tempPlaylistName}" index=${this.currentIndex} mode=${this.playMode} total=${this.songs.length}`);
     return true;
   }
@@ -1040,6 +1091,7 @@ export class PlaylistManager {
     }
 
     await saveProgress;
+    this.notifyPlayerChanged();
     songloft.log.info('[PlaylistManager] Play mode set to ' + normalizedMode);
   }
 
@@ -1095,7 +1147,7 @@ export class PlaylistManager {
   }
 
   /** 返回当前加载的歌曲列表（临时歌单/真实歌单均可），供 handler 读取 */
-  getSongs(): any[] {
+  getSongs(): Song[] {
     return this.songs;
   }
 
@@ -1119,6 +1171,7 @@ export class PlaylistManager {
     const idx = this.songs.findIndex(s => s.id === songId);
     if (idx < 0) return false;
     this.songs.splice(idx, 1);
+    this.queueRevision++;
     if (this.currentIndex > idx) {
       this.currentIndex -= 1;
     } else if (this.currentIndex === idx) {
@@ -1828,7 +1881,7 @@ export class PlaylistManager {
     this.confirmedTailStream = null;
     this.deadlineTailEvidence = null;
     this.tailLoopSample = null;
-    this.songs = songs;
+    this.replaceQueue(songs);
     this.totalSongs = songs.length;
     this.currentIndex = (startIndex >= 0 && startIndex < songs.length) ? startIndex : 0;
     this.playMode = normalizePlayMode(playMode);
@@ -1846,7 +1899,7 @@ export class PlaylistManager {
     this.confirmedTailStream = null;
     this.deadlineTailEvidence = null;
     this.tailLoopSample = null;
-    this.songs = songs;
+    this.replaceQueue(songs);
     this.totalSongs = songs.length;
     this.currentIndex = Math.max(0, songs.findIndex(song => song.id === songId));
     this.playMode = normalizePlayMode(playMode);
@@ -2121,6 +2174,7 @@ export class PlaylistManager {
     // speed=1 时退化为旧式 Date.now() - startedAtSec*1000，兼容旧行为。
     this.playStartTimeMs = Date.now() - (startedAtSec / effectiveSpeed) * 1000;
     this.streamStartedAtMs = Date.now();
+    this.notifyPlayerChanged();
 
     // 如果歌曲时长有效，注册定时器播放下一首（seek 起播时只等剩余时长）。
     // adjustedDuration 是曲内剩余秒数，定时器按墙钟等：倍速下曲内 N 秒只需 N/speed 墙钟秒。
@@ -4058,6 +4112,7 @@ export class PlaylistManager {
    * 持久化播放状态到设备配置
    */
   private async persistState(rememberPlaylistMode = false, progressPositionSec?: number): Promise<void> {
+    this.notifyPlayerChanged();
     const anchor = this.buildResumeAnchor();
     if (isTempPlaylistId(this.playlistId)) {
       try {

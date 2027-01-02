@@ -11,6 +11,7 @@ import { VoiceEngine } from '../voicecmd/engine';
 import { normalizeMemoryMaxRecords } from '../memory';
 import type { MemoryService } from '../memory';
 import { setHostBaseUrl, callHostAPI, getHostAPIBaseUrl } from '../utils/http';
+import { getServerHostStatus } from '../utils/server_host';
 import { setDebugLog } from '../utils/debug';
 import type { PluginConfig, SearchPriority } from '../types';
 import { DEFAULT_MUSIC_API_MODELS } from '../mina/constants';
@@ -43,35 +44,6 @@ function parseBody(req: HTTPRequest): any {
   } catch {
     return {};
   }
-}
-
-/** 判断是否为本地回环地址 */
-function isLoopbackAddress(host: string): boolean {
-  if (!host) return false;
-  let hostname = host;
-  const protoIdx = host.indexOf('://');
-  if (protoIdx >= 0) {
-    const rest = host.slice(protoIdx + 3);
-    const slashIdx = rest.indexOf('/');
-    const colonIdx = rest.indexOf(':');
-    hostname = rest.slice(
-      0,
-      slashIdx >= 0 ? slashIdx : colonIdx >= 0 ? colonIdx : undefined,
-    );
-  }
-  hostname = hostname.toLowerCase().trim();
-  return (
-    hostname === 'localhost' ||
-    hostname.startsWith('127.') ||
-    hostname === '::1'
-  );
-}
-
-/** 获取服务器地址状态 */
-function getServerHostStatus(host: string): string {
-  if (!host) return 'empty';
-  if (isLoopbackAddress(host)) return 'loopback';
-  return 'ok';
 }
 
 /**
@@ -519,10 +491,11 @@ export function registerConfigHandlers(
 
       // 检查保存后的地址是否有效，附带 warning
       let warning = '';
-      if (!config.server_host) {
+      const hostStatus = getServerHostStatus(config.server_host);
+      if (hostStatus === 'empty') {
         warning =
           '服务器地址为空，MIoT 智能音箱将无法播放音乐。请配置局域网 IP 地址（如 http://192.168.x.x:58091）。';
-      } else if (isLoopbackAddress(config.server_host)) {
+      } else if (hostStatus === 'loopback') {
         warning =
           '检测到服务器地址为本地回环地址，MIoT 智能音箱将无法通过此地址访问服务器播放音乐。请使用局域网 IP 地址。';
       }

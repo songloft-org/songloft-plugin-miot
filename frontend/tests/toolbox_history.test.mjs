@@ -1,4 +1,4 @@
-import { readSetup } from "./setup-source.mjs";
+import { loadServerHost, readSetup } from "./setup-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -109,6 +109,7 @@ function toolbox({
       if (name === "@vue/reactivity" || name === "../../page-state") return vue;
       if (name === "@songloft/lynx-plugin-sdk") return sdk;
       if (name === "./socket") return { PluginSocket: webSocket };
+      if (name === "../../src/utils/server_host") return loadServerHost();
       if (name === "./api") return api;
       throw new Error(`unexpected dependency: ${name}`);
     },

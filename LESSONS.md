@@ -10,6 +10,12 @@
 
 ## 条目
 
+### 切换设备前核对队列和最近一次真实采样
+
+- [songloft-org/songloft#16](https://github.com/songloft-org/songloft/issues/16) 开发中，延迟返回的歌单覆盖了后来恢复的队列。当时计时器代数没有变化。点播提交前应一起核对设备归属、会话和队列版本。调节音量更新的显示缓存也不能作为设备仍在线的依据。
+- 基线 `66d7b0f86447a66cca7de8973990ddc334168968`，修复工作树 `d3892c171411498d4fb71be0b25775db7ff1c05d`。正确示例见 `media_playback` 的延迟加载及持久化竞态与 `player_status` 的采样测试。Linux x86_64、Node 22、SDK 2.35.1 下插件 1848 项和前端 171 项通过。隔离宿主用模拟音箱请求静音音频的 12 次 Range 均返回 206。实体音箱发声未测。
+- Seen 1× (2027-01-02)。
+
 ### 曲末按设备进度延期后，保留结束判断所需的证据
 
 - [songloft-org/songloft-plugin-miot#183](https://github.com/songloft-org/songloft-plugin-miot/issues/183) 的两首歌都在剩约 0.2 秒时延期，随后设备清空媒体详情。普通延期路径未保留可用于确认结束的尾部证据，导致额外等待 30 秒。

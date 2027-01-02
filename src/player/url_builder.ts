@@ -2,16 +2,7 @@
 // 翻译自 Go 源码: plugins/songloft-plugin-xiaomi/player/url_builder.go
 
 import { getHostBaseUrl } from '../utils/http';
-
-function isLoopbackUrl(url: string): boolean {
-  const protoIdx = url.indexOf('://');
-  if (protoIdx < 0) return false;
-  const rest = url.slice(protoIdx + 3);
-  const slashIdx = rest.indexOf('/');
-  const colonIdx = rest.indexOf(':');
-  const host = rest.slice(0, slashIdx >= 0 ? Math.min(slashIdx, colonIdx >= 0 ? colonIdx : slashIdx) : (colonIdx >= 0 ? colonIdx : undefined)).toLowerCase();
-  return host === 'localhost' || host.startsWith('127.') || host === '::1';
-}
+import { getServerHostStatus } from '../utils/server_host';
 
 /** buildSongURL 的选项。baseUrl 见 buildSongURL 的 @param 说明。 */
 export interface PlaybackURLOptions {
@@ -135,12 +126,14 @@ export class URLBuilder {
 
     // 诊断：把音箱被指向的 host 落日志，配合后端是否出现 /songs/{id}/play 访问行，
     // 即可判定音箱是否真的拉到了该地址（songloft-org/songloft#405）。仅 host 基址，不含 token。
+    const loopback = getServerHostStatus(serverHost) === 'loopback';
     if (!options?.baseUrl) {
-      songloft.log.info('[URLBuilder] speaker play host=' + serverHost + ' loopback=' + isLoopbackUrl(url) + ' songId=' + (song.id ?? ''));
+      const origin = serverHost.split(/[?#]/, 1)[0].replace(/(\/\/)[^/]*@/, '$1');
+      songloft.log.info('[URLBuilder] speaker play host=' + origin + ' loopback=' + loopback + ' songId=' + (song.id ?? ''));
     }
 
     // 回环告警只对「给音箱用的地址」有意义；显式覆盖成本机地址时（插件自己发请求）回环是正常的。
-    if (!options?.baseUrl && isLoopbackUrl(url)) {
+    if (!options?.baseUrl && loopback) {
       songloft.log.warn('[URLBuilder] 播放 URL 包含回环地址，MIoT 音箱无法访问。请在插件配置中设置正确的局域网地址（如 http://192.168.x.x:58091）');
     }
 

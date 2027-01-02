@@ -9,7 +9,9 @@ test('exposes managed targets, preserves zero volume, and revalidates controls',
   const observed = new Map([['a', Date.now()], ['b', Date.now()]]);
   const ref = device_id => ({ account_id: 'account', device_id });
   const manager = {
-    getStatus: () => ({ state: 'playing', position: 2 }),
+    isExternalPlayback: () => false,
+    getStatus: () => ({ state: 'playing', position: 2, current_index: 0, play_mode: 'order' }),
+    getQueueIdentity: () => ({ session_id: 'session', revision: 1 }),
     getCurrentSong: () => ({ id: 9, title: 'Song', artist: 'Artist' }),
     getSongs: () => [{}, {}],
     getTargets: () => group[0]?.members ?? [ref('a')],
@@ -26,13 +28,13 @@ test('exposes managed targets, preserves zero volume, and revalidates controls',
   const { createRouter } = load('../../../toolchain/packages/plugin-sdk/src/index.ts');
   const { registerMediaPlayerHandlers } = load('../src/handlers/media_players.ts');
   const router = createRouter();
-  registerMediaPlayerHandlers(
+  await registerMediaPlayerHandlers(
     router,
     {
       getAccounts: async () => [{ id: 'account' }],
       getManagedDevices: async () => Array.from(managed, device_id => ({ device_id, device_name: device_id })),
     },
-    { getDeviceGroups: async () => group },
+    { getDeviceGroups: async () => group, getConfig: async () => ({ server_host: 'http://music.example' }) },
     { get: () => manager },
     { setVolume: async (_, id, value) => { calls.push([id, value]); return true; } },
     { fanOutSetVolume: async (_, id, value) => { calls.push(['group', id, value]); } },

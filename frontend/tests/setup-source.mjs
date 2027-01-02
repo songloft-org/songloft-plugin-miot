@@ -1,5 +1,17 @@
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import ts from 'typescript';
+
+/** Load the same address parser used in the settings store and the plugin. */
+export function loadServerHost() {
+  const exports = {};
+  const source = readFileSync(new URL('../../src/utils/server_host.ts', import.meta.url), 'utf8');
+  vm.runInNewContext(ts.transpile(source, {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020,
+  }), { exports });
+  return exports;
+}
+
 /** Read the migrated component's domain setup for focused race regression tests. */
 export function readSetup(name) {
   const url = new URL(

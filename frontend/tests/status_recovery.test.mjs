@@ -1,3 +1,4 @@
+import { loadServerHost } from "./setup-source.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -98,6 +99,7 @@ function statusStore({
             }),
           }
         );
+      if (name === "../../src/utils/server_host") return loadServerHost();
       if (name === "./api")
         return {
           get: (path) => {
@@ -703,6 +705,10 @@ test("retrying a server address updates its availability hint after persistence"
   assert.equal(s.state.config.server_host_status, "empty");
   fail = false;
   await s.retryConfigSave();
+  assert.equal(s.state.config.server_host_status, "ok");
+  await s.saveConfig({ server_host: "http://[::1]:58091/base" });
+  assert.equal(s.state.config.server_host_status, "loopback");
+  await s.saveConfig({ server_host: "https://localhost.example/base" });
   assert.equal(s.state.config.server_host_status, "ok");
 });
 

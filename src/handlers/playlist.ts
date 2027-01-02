@@ -13,6 +13,7 @@ import {
 import type { PlaylistManager } from "../player/manager";
 import { MinaService } from "../service/service";
 import { ConfigManager, playlistProgressScope } from "../config/manager";
+import { getServerHostStatus } from "../utils/server_host";
 import { callHostAPI } from "../utils/http";
 import { findFavoritesPlaylist } from "../utils/favorites";
 import { isSongInPlaylist } from "../utils/playlist_membership";
@@ -36,28 +37,6 @@ function parseBody(req: HTTPRequest): any {
   } catch {
     return {};
   }
-}
-
-/** 判断是否为本地回环地址 */
-function isLoopbackAddress(host: string): boolean {
-  if (!host) return false;
-  let hostname = host;
-  const protoIdx = host.indexOf("://");
-  if (protoIdx >= 0) {
-    const rest = host.slice(protoIdx + 3);
-    const slashIdx = rest.indexOf("/");
-    const colonIdx = rest.indexOf(":");
-    hostname = rest.slice(
-      0,
-      slashIdx >= 0 ? slashIdx : colonIdx >= 0 ? colonIdx : undefined,
-    );
-  }
-  hostname = hostname.toLowerCase().trim();
-  return (
-    hostname === "localhost" ||
-    hostname.startsWith("127.") ||
-    hostname === "::1"
-  );
 }
 
 /** 设备播放状态缓存（避免多调用方重复查询设备） */
@@ -257,7 +236,10 @@ export async function resolvePlayerStatus(
     age < DEVICE_STATUS_TTL &&
     (cached.playbackRevision === undefined ||
       cached.playbackRevision === revision);
-  if (!fresh && !playerStatusInflight.has(key)) {
+  // An optimistic volume/transport write updates the display cache but
+  // cannot extend the last confirmed device sample.
+  const needsSample = !cached?.observedAt || Date.now() - cached.observedAt >= DEVICE_STATUS_TTL;
+  if ((!fresh || needsSample) && !playerStatusInflight.has(key)) {
     // 仅云端采样在后台等待；每次 HTTP / WS tick 都立即取得当前本地状态。
     const pending = refreshPlayerStatus(
       manager,
@@ -432,6 +414,10 @@ async function refreshPlayerStatus(
   }
   const refreshed = deviceStatusCache.get(cacheKey);
   if (refreshed) refreshed.playbackRevision = manager.getPlaybackRevision();
+  if (!cached?.observedAt || sampledAt - cached.observedAt >= 2 * DEVICE_STATUS_TTL ||
+      volume !== cached.volume || realState !== cached.state) {
+    void songloft.mediaPlayers?.notifyChanged?.().catch(() => {});
+  }
 }
 
 /**
@@ -466,7 +452,8 @@ export function registerPlaylistHandlers(
   router.get("/playlists", async (req: HTTPRequest) => {
     try {
       const config = await configManager.getConfig();
-      if (!config.server_host) {
+      const hostStatus = getServerHostStatus(config.server_host);
+      if (hostStatus === "empty") {
         // 未配置服务器地址时返回空列表（附带提示信息），而不是 400 错误
         return jsonResponse({
           success: true,
@@ -474,7 +461,7 @@ export function registerPlaylistHandlers(
           message: "未配置服务器地址，请先在「设置」中配置服务器地址。",
         });
       }
-      if (isLoopbackAddress(config.server_host)) {
+      if (hostStatus === "loopback") {
         // 回环地址时返回空列表（附带提示信息），而不是 400 错误
         return jsonResponse({
           success: true,
@@ -648,13 +635,14 @@ export function registerPlaylistHandlers(
 
       // 检查服务器地址
       const config = await configManager.getConfig();
-      if (!config.server_host) {
+      const hostStatus = getServerHostStatus(config.server_host);
+      if (hostStatus === "empty") {
         return jsonResponse({
           success: false,
           error: "未配置服务器地址，请先在「设置」中配置服务器地址。",
         });
       }
-      if (isLoopbackAddress(config.server_host)) {
+      if (hostStatus === "loopback") {
         return jsonResponse({
           success: false,
           error:
@@ -861,13 +849,14 @@ export function registerPlaylistHandlers(
 
       // 检查服务器地址
       const config = await configManager.getConfig();
-      if (!config.server_host) {
+      const hostStatus = getServerHostStatus(config.server_host);
+      if (hostStatus === "empty") {
         return jsonResponse({
           success: false,
           error: "未配置服务器地址，请先在「设置」中配置服务器地址。",
         });
       }
-      if (isLoopbackAddress(config.server_host)) {
+      if (hostStatus === "loopback") {
         return jsonResponse({
           success: false,
           error:
@@ -1065,10 +1054,7 @@ export function registerPlaylistHandlers(
       }
 
       // playCurrent 会把靠近结尾的 seek 退化为整首重播，因此在端点处显式夹到安全范围。
-      const position = Math.min(
-        Math.floor(requestedPosition),
-        Math.max(0, song.duration - 3),
-      );
+      const position = manager.deviceSeekPosition(requestedPosition);
       const wasPaused = manager.getStatus().state === "paused";
       const ok = await manager.replayCurrent(position);
       if (!ok) {

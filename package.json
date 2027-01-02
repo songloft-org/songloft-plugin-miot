@@ -16,8 +16,8 @@
     "sync:tts": "node scripts/sync-tts-commands.mjs"
   },
   "devDependencies": {
-    "@songloft/plugin-builder": "2.32.0",
-    "@songloft/plugin-sdk": "2.32.0",
+    "@songloft/plugin-builder": "2.35.1",
+    "@songloft/plugin-sdk": "2.35.1",
     "pinyin-pro": "^3.28.1",
     "segmentit": "^2.0.3",
     "typescript": "^5.9.3"

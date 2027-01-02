@@ -52,6 +52,12 @@ Node 22 的类型擦除参数用于直接导入 TS 的测试。构建会先生�
 - 收藏同步通过公开 `invokeHost('favorite', 'refresh', {songId, isFavorited})` 调用宿主；原生 WebView 与 Web/iframe 的传输差异交给 SDK/宿主处理。
 - **别把「拉全量再自己筛」当默认做法**。宿主已经有带过滤/轻量的接口时直接用：判断「本地是否有这首歌」用 `?keyword=`（同时 LIKE 标题/歌手/专辑/标签/参与歌手，先筛到几十条）而不是把十万首拉进 QuickJS 内存里 find；判断「是否已收藏」用 `GET /playlists/{id}/song-ids`（只回 id 数组）而不是 `getSongs` 拉整个收藏歌单。新增宿主接口一律要探活 + 降级，老宿主会 404。`exclude_playlist_labels=none` 与显式 `type` 过滤同理——只拿能用得上的，口径还要和索引用 SDK 桥接的那条路对齐。
 
+## 统一播放设备
+
+- 使用 SDK 的 `registerMediaPlayerProvider` 注册。接入和排障见[播放设备](docs/media-players.md)。设备分组只发布一个目标，展示、点播、动作和队列查询都需核对管理范围及成员归属。
+- 用 `getQueueIdentity()` 的会话和队列版本保护跨请求操作。切歌、暂停和定时器调整保留队列身份。异步加载前后检查会话，持久化完成后确认仍是原队列。实测在线时间独立于乐观状态更新。
+- 关联 songloft-org/songloft#16 时，回归 `media_players`、`media_playback`、`player_status` 和 `player_failures`，分别覆盖组成员变化、重复曲目、抢占、回环地址、过期采样与暂停后定位。另在真实宿主检查 SDK、播放 URL、Range 和子路径。
+
 ## 服务端播放接口的插件侧约定
 
 - 电台转为 MP3 时，直接向音箱下发 `/play.mp3`，查询串只携带 `access_token`。此功能要求宿主提供该播放路径，续流由宿主处理。

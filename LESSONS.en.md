@@ -10,6 +10,12 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Check queue identity and the last real sample before a handoff
+
+- While implementing [songloft-org/songloft#16](https://github.com/songloft-org/songloft/issues/16), a delayed playlist replaced a newer restored queue even though the timer generation had stayed the same. Check device ownership, the session and the queue revision together before replacing playback. An optimistic volume update cannot establish that a device is online.
+- Baseline `66d7b0f86447a66cca7de8973990ddc334168968`, tested tree `d3892c171411498d4fb71be0b25775db7ff1c05d`. The delayed load and persistence cases in `media_playback` and the sampling tests in `player_status` show the checks. Linux x86_64, Node 22 and SDK 2.35.1 passed 1,848 plugin tests and 171 frontend tests. All 12 byte range requests from a simulated speaker for silent audio returned 206 on an isolated host. Physical speaker output remains untested.
+- Seen 1× (2027-01-02).
+
 ### Preserve end evidence when device progress defers the track deadline
 
 - In [songloft-org/songloft-plugin-miot#183](https://github.com/songloft-org/songloft-plugin-miot/issues/183), both tracks had about 0.2 seconds left when the timer was deferred. The device then cleared media details. The ordinary deferral path lost the evidence needed to confirm completion and waited another 30 seconds.

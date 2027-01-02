@@ -259,12 +259,10 @@ async function onInit(): Promise<void> {
   );
   miPlayReceiver.register(router);
   void miPlayReceiver.init();
-  registerMediaPlayerHandlers(
+  await registerMediaPlayerHandlers(
     router, accountManager, configManager, playlistManagerMap, minaService, groupCoordinator,
     (accountId, deviceId) => voiceDispatcher.invalidateDevice(accountId, deviceId),
   );
-  const host = songloft as typeof songloft & { mediaPlayers?: { registerProvider(): Promise<void> } };
-  await host.mediaPlayers?.registerProvider();
 
   // 注册「搜索源候选」的插件间通信入口（其他插件经 comm 自注册）
   registerSearchProviderComm(configManager);
