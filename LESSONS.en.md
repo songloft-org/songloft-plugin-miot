@@ -10,6 +10,13 @@ Include rule, scope, full owner/repo#number, failure/fix commit SHAs, actual val
 
 ## Entries
 
+### Preserve end evidence when device progress defers the track deadline
+
+- In [songloft-org/songloft-plugin-miot#183](https://github.com/songloft-org/songloft-plugin-miot/issues/183), both tracks had about 0.2 seconds left when the timer was deferred. The device then cleared media details. The ordinary deferral path lost the evidence needed to confirm completion and waited another 30 seconds.
+- Baseline `9bffdb65f9b572cfaa1985beeb11a64947bdb539`, fix uncommitted. Accept two consecutive fresh idle reports without details only after playing progress near the end deferred the main timer. Missing position cannot establish a rewind.
+- Done right: Two #183 cases in `player_transition` failed before the fix. All five passed afterward, covering cached samples, resumed playback, query failure and deferral far from the end. Hardware testing remains pending.
+- Seen 1× (2027-01-02).
+
 ### Verify both the phone’s MiPlay commands and the receiver’s volume notifications
 
 - Follow-up to [songloft-org/songloft-plugin-miot#173](https://github.com/songloft-org/songloft-plugin-miot/issues/173). On baseline `e94ce2e`, the Redmi K70 Pro panel cached 5%. Repeated presses requested 11% for volume up and 0% for volume down. `SET_VOLUME_ACK` confirms receipt. In `ac1de90`, the receiver sends a type-7 `volume` field in `NOTIFY` once every member confirms the current session’s latest request. Seen 1× (2026-12-26).

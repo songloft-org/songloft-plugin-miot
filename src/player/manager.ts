@@ -454,6 +454,7 @@ export class PlaylistManager {
   private deadlineLastPosition: number = -1; // 上次延期位置，重复的冻结上报不能无限延期
   private deadlineSamplePosition: number = -1;
   private deadlineSampleAtMs: number = -1;
+  private deferredTailIdleHits: number | null = null;
   private deadlineGraceDeadlineMs: number = 0;
   private deadlineTailEvidence: DeadlineTailEvidence | null = null;
   private tailLoopSample: { position: number; duration: number; sampledAt: number } | null = null;
@@ -3023,10 +3024,20 @@ export class PlaylistManager {
           ? this.observeDeadlineTail(st, sampleAt, fresh)
           : { advancing: false, ended: false };
         if (fresh) {
+          // #183：按设备尾部进度延期后，部分设备自然结束会清空媒体详情。
+          // 仅连续的新鲜 idle 可确认结束，缺失位置本身不代表回零。
+          if (this.deferredTailIdleHits !== null) {
+            if (isDeviceIdle(st.status) && st.hasPosition === false && st.duration === 0 &&
+              !this.isVoiceSuspended() && sampleAt - this.deadlineSampleAtMs <= DEADLINE_GRACE_MS) {
+              this.deferredTailIdleHits++;
+            } else {
+              this.deferredTailIdleHits = null;
+            }
+          }
           this.deadlineSamplePosition = validPosition && st.status === 1 ? st.position : -1;
           this.deadlineSampleAtMs = sampleAt;
         }
-        deviceEnded = tail.ended || (fresh && validPosition && st.status >= 0 &&
+        deviceEnded = (this.deferredTailIdleHits ?? 0) >= TAIL_STOP_CONFIRM_COUNT || tail.ended || (fresh && validPosition && st.status >= 0 &&
           (sampledLoop || (!uncertainDuration && (looped || devicePosition >= duration))));
         deviceReplaying = deviceEnded && looped && st.status === 1;
         if (tail.advancing) {
@@ -3048,6 +3059,11 @@ export class PlaylistManager {
             ? (song.duration - devicePosition) / this.playbackSpeed : remainingSec;
           this.startCheckTimer(remainingSec, undefined, tailReferenceSec);
           this.checkTimerFallbackDeadlineMs = Math.max(this.checkTimerFallbackDeadlineMs, fallbackAtCheck);
+          if (st.status === 1 && st.position >= LOOP_DETECT_MIN_ADVANCE_SEC &&
+            !this.isVoiceSuspended() && remainingSec <= TAIL_STALL_NEAR_END_SEC &&
+            duration - devicePosition <= TAIL_STALL_NEAR_END_SEC) {
+            this.deferredTailIdleHits = 0;
+          }
           this.deadlineLastPosition = st.position;
           this.deadlineSamplePosition = samplePosition;
           this.deadlineSampleAtMs = sampleTime;
@@ -3059,6 +3075,7 @@ export class PlaylistManager {
         reason = `status=${st.status} streamPosition=${st.position}s streamDuration=${st.duration}s streamMatch=${streamMatch} hasPosition=${st.hasPosition} remaining=${remaining.toFixed(1)}s looped=${looped} progressed=${progressedSinceDeadline} fresh=${fresh} continuousTail=${tail.advancing} tailConfirmed=${this.deadlineTailEvidence?.confirmed ?? false} tailInterrupted=${this.deadlineTailEvidence?.interrupted ?? false} tailEnded=${tail.ended}`;
       } catch (e) {
         if (this.state !== 'playing' || this.currentIndex !== indexAtCheck || this.checkTimerGeneration !== generationAtCheck) return;
+        this.deferredTailIdleHits = null;
         this.deadlineSamplePosition = -1;
         this.tailLoopSample = null;
         if (this.deadlineTailEvidence?.confirmed) {
@@ -3707,6 +3724,7 @@ export class PlaylistManager {
     this.tailProbeStallStartedAtMs = null;
     this.tailProbeStopMisses = 0;
     this.tailProbeQuery = null;
+    this.deferredTailIdleHits = null;
     this.deadlineLastPosition = -1;
     this.deadlineSamplePosition = -1;
     this.deadlineSampleAtMs = -1;

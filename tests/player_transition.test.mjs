@@ -1819,3 +1819,31 @@ test('自动切歌期间不把设备回拨当成下一首重播', async () => {
     p.manager.cleanup();
   });
 });
+
+for (const interruption of ['none', 'cached', 'playing', 'failure', 'far']) {
+  test('issue 183: detail disappears after deadline deferral, ' + interruption, async () => {
+    await withClock(async h => {
+      const position = interruption === 'far' ? 27 : 36.8;
+      let state = { ...playing(position), duration: 37 };
+      const p = player(async () => {
+        if (!state) throw new Error('offline');
+        return state;
+      }, { duration: 37 });
+      p.manager.startCheckTimer(0.1);
+      await h.advance(100);
+      assert.ok(h.logs.some(line => line.includes('Timer deferred')));
+      const idle = { status: 0, position: 0, duration: 0, hasPosition: false };
+      state = idle;
+      await h.advance(Math.round((37 - position) * 1000));
+      assert.equal(p.finished(), 0);
+      if (interruption === 'cached') state = { ...idle, sampledAt: p.manager.deadlineSampleAtMs };
+      if (interruption === 'playing') state = { ...idle, status: 1 };
+      if (interruption === 'failure') state = null;
+      await h.advance(5000);
+      assert.equal(p.finished(), interruption === 'none' ? 1 : 0);
+      state = idle;
+      await h.advance(5000);
+      assert.equal(p.finished(), ['none', 'cached'].includes(interruption) ? 1 : 0);
+    });
+  });
+}

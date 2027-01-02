@@ -10,6 +10,13 @@
 
 ## 条目
 
+### 曲末按设备进度延期后，保留结束判断所需的证据
+
+- [songloft-org/songloft-plugin-miot#183](https://github.com/songloft-org/songloft-plugin-miot/issues/183) 的两首歌都在剩约 0.2 秒时延期，随后设备清空媒体详情。普通延期路径未保留可用于确认结束的尾部证据，导致额外等待 30 秒。
+- 基线 `9bffdb65f9b572cfaa1985beeb11a64947bdb539`，修复未提交。仅在设备播放进度已到曲末且主定时器据此延期时，接受连续两次独立的无详情空闲回报。缺失位置不能算回零。
+- Done right：`player_transition` 的 #183 用例在旧实现失败 2 项，修复后 5 项通过，覆盖缓存、恢复播放、查询失败及距结尾较远的延期。真机未测。
+- Seen 1× (2027-01-02)。
+
 ### 妙播按键要同时检查手机发令和音量回传
 
 - [songloft-org/songloft-plugin-miot#173](https://github.com/songloft-org/songloft-plugin-miot/issues/173) 后续真机验证。基线 `e94ce2e` 上，Redmi K70 Pro 的妙播面板缓存 5%，多次按加重复请求 11%，按减重复请求 0%。`SET_VOLUME_ACK` 只确认收到请求。修复 `ac1de90` 在当前会话的最新请求得到全部成员确认后，用 `NOTIFY` 回传类型 7 的 `volume`。Seen 1× (2026-12-26)。
